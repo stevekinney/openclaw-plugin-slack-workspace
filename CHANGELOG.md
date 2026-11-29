@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Rebase the OpenClaw routing companion patch onto OpenClaw 2026.11.11 (`a257c0f4`); see the [routing guide](docs/routing.md). The plugin itself is unchanged.
+
 ## 0.2.1
 
 ### Security fixes
