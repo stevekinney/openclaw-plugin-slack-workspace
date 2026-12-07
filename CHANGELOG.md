@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Rebase the OpenClaw routing companion patch onto OpenClaw 2026.12.3 (`c690870c`). The companion patch applies after the Railway template's capture patch; the plugin itself is unchanged. See the [routing guide](docs/routing.md).
+- Restore the Slack channel discriminator on native interaction routing events and cover it with a host source regression test.
 
 ## 0.2.1
 

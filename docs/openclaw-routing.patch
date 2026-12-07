@@ -72,9 +72,35 @@ index 58277d81a..15aff2a6c 100644
      );
      return { agentId: route.agentId, sessionKey: route.sessionKey, expectedTarget };
    } catch (error) {
+diff --git a/extensions/slack/src/monitor/events/interactions-routing.test.ts b/extensions/slack/src/monitor/events/interactions-routing.test.ts
+new file mode 100644
+index 000000000..3cfe94722
+--- /dev/null
++++ b/extensions/slack/src/monitor/events/interactions-routing.test.ts
+@@ -0,0 +1,20 @@
++import { describe, expect, it } from "vitest";
++import { interactionRouteEvent } from "./interactions-routing.js";
++
++describe("interactionRouteEvent", () => {
++  it("adds the Slack channel discriminator before host routing", () => {
++    const event = interactionRouteEvent({
++      accountId: "default",
++      workspaceId: "T123",
++      conversationId: "C123",
++      senderId: "U123",
++      messageId: "1700000000.000001",
++      content: "Button interaction",
++      isDirect: false,
++      agentId: "main",
++      sessionKey: "agent:main:default",
++    });
++
++    expect(event.channel).toBe("slack");
++  });
++});
 diff --git a/extensions/slack/src/monitor/events/interactions-routing.ts b/extensions/slack/src/monitor/events/interactions-routing.ts
 new file mode 100644
-index 000000000..2d7dac91b
+index 000000000..6db16e5f2
 --- /dev/null
 +++ b/extensions/slack/src/monitor/events/interactions-routing.ts
 @@ -0,0 +1,92 @@
@@ -168,7 +194,7 @@ index 000000000..2d7dac91b
 +  interaction?: RouteEvent["interaction"];
 +  signal?: AbortSignal;
 +}): RouteEvent {
-+  return params as RouteEvent;
++  return { ...params, channel: "slack" };
 +}
 diff --git a/extensions/slack/src/monitor/events/interactions.block-actions.ts b/extensions/slack/src/monitor/events/interactions.block-actions.ts
 index 9e24c7552..b62ddd097 100644
