@@ -1149,21 +1149,44 @@ index 17688663f..c256a9dae 100644
        summary: "Contract form stored",
        reference: "contract-submission-123",
 diff --git a/extensions/slack/src/monitor/events/interactions.ts b/extensions/slack/src/monitor/events/interactions.ts
-index 8c13caac5..5f1521183 100644
+index 8c13caac5..c38fe66f1 100644
 --- a/extensions/slack/src/monitor/events/interactions.ts
 +++ b/extensions/slack/src/monitor/events/interactions.ts
-@@ -9,6 +9,10 @@ import {
+@@ -1,5 +1,12 @@
+-import type { AllMiddlewareArgs, SlackShortcutMiddlewareArgs } from "@slack/bolt";
++import { randomUUID } from "node:crypto";
++import type {
++  AllMiddlewareArgs,
++  SlackOptionsMiddlewareArgs,
++  SlackShortcutMiddlewareArgs,
++} from "@slack/bolt";
+ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
++import { dispatchSlackPluginInteractiveHandler } from "../../interactive-dispatch.js";
++import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
+ import { authorizeSlackSystemEventSender } from "../auth.js";
+ import type { SlackMonitorContext } from "../context.js";
+ import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
+@@ -9,6 +16,11 @@ import {
    captureSlackInteractionEventRoute,
    enqueueSlackInteractionEvent,
  } from "./interaction-event.js";
 +import {
 +  interactionRouteEvent,
 +  resolveRoutedSlackInteractionEventRoute,
++  resolveSlackInteractionRoute,
 +} from "./interactions-routing.js";
  import { registerSlackBlockActionHandler } from "./interactions.block-actions.js";
  import { registerModalLifecycleHandler } from "./interactions.modal.js";
  
-@@ -96,7 +100,34 @@ export function registerSlackInteractionEvents(params: {
+@@ -22,6 +34,7 @@ export function registerSlackInteractionEvents(params: {
+ }) {
+   const { ctx, trackEvent } = params;
+   registerSlackBlockActionHandler(params);
++  registerSlackOptionsHandler(params);
+   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
+     const { ack, body } = args;
+     await ack();
+@@ -96,7 +109,34 @@ export function registerSlackInteractionEvents(params: {
        threadTs,
        eventScope,
      });
@@ -1199,8 +1222,342 @@ index 8c13caac5..5f1521183 100644
      if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
        return;
      }
+@@ -140,3 +180,136 @@ export function registerSlackInteractionEvents(params: {
+     });
+   }
+ }
++
++type SlackOptionsBody = {
++  action_id?: string;
++  value?: string;
++  user?: { id?: string };
++  team?: { id?: string };
++  container?: { channel_id?: string; message_ts?: string };
++  view?: { id?: string; private_metadata?: string };
++};
++
++type SlackOptionsHandlerArgs = SlackOptionsMiddlewareArgs<"block_suggestion"> &
++  Pick<AllMiddlewareArgs, "context" | "client">;
++
++function registerSlackOptionsHandler(params: {
++  ctx: SlackMonitorContext;
++  trackEvent?: () => void;
++}): void {
++  if (typeof params.ctx.app.options !== "function") {
++    return;
++  }
++
++  params.ctx.app.options({ type: "block_suggestion" }, async (args: SlackOptionsHandlerArgs) => {
++    const body = args.body as SlackOptionsBody;
++    const userId = body.user?.id?.trim();
++    const actionId = body.action_id?.trim();
++    if (!userId || !actionId) {
++      await args.ack({ options: [] });
++      return;
++    }
++
++    const metadata = parseSlackModalPrivateMetadata(body.view?.private_metadata);
++    const channelId = body.container?.channel_id ?? metadata.channelId;
++    const runtimeContext = await params.ctx.readRuntimeContext();
++    const eventScope = resolveSlackInteractionEventScope(runtimeContext, args, "options");
++    if (eventScope === null) {
++      await args.ack({ options: [] });
++      return;
++    }
++
++    const auth = await authorizeSlackSystemEventSender({
++      ctx: runtimeContext,
++      eventScope,
++      senderId: userId,
++      channelId,
++      channelType: metadata.channelType === "im" ? "im" : undefined,
++      expectedSenderId: metadata.userId ?? userId,
++      interactiveEvent: true,
++    });
++    if (!auth.allowed) {
++      await args.ack({ options: [] });
++      return;
++    }
++
++    const fallback = await runtimeContext.resolveSlackSystemEventRoute({
++      channelId,
++      channelType: auth.channelType,
++      senderId: userId,
++      eventScope,
++    });
++    const routed = await resolveSlackInteractionRoute({
++      ctx: runtimeContext,
++      fallback,
++      event: interactionRouteEvent({
++        accountId: runtimeContext.accountId,
++        workspaceId: eventScope?.teamId ?? args.context.teamId ?? runtimeContext.teamId ?? "",
++        conversationId: channelId ?? "user:" + userId,
++        senderId: userId,
++        messageId: body.view?.id ?? body.container?.message_ts ?? actionId,
++        content: body.value ?? "",
++        isDirect: auth.channelType === "im",
++        agentId: fallback.agentId,
++        sessionKey: fallback.sessionKey,
++        interaction: {
++          kind: "options",
++          messageTs: body.container?.message_ts,
++          actionId,
++          reference: body.view?.id,
++          viewId: body.view?.id,
++        },
++      }),
++    });
++    if (!routed || !runtimeContext.isRuntimePolicyCurrent()) {
++      await args.ack({ options: [] });
++      return;
++    }
++
++    let acknowledged = false;
++    const acknowledge = async () => {
++      if (!acknowledged) {
++        acknowledged = true;
++        await args.ack({ options: [] });
++      }
++    };
++    try {
++      await dispatchSlackPluginInteractiveHandler({
++        data: actionId,
++        interactionId: "options:" + randomUUID(),
++        teamId: eventScope?.teamId ?? args.context.teamId,
++        channelType: auth.channelType,
++        ctx: {
++          accountId: runtimeContext.accountId,
++          workspaceId: eventScope?.teamId ?? args.context.teamId ?? runtimeContext.teamId ?? "",
++          interactionId: "options:" + actionId,
++          conversationId: channelId ?? "user:" + userId,
++          senderId: userId,
++          auth: { isAuthorizedSender: true },
++          interaction: {
++            kind: "options",
++            actionId,
++            query: body.value ?? "",
++            viewId: body.view?.id,
++          },
++        },
++        respond: {
++          acknowledge,
++          openModal: async () => undefined,
++          options: async (options) => {
++            if (!acknowledged) {
++              acknowledged = true;
++              await args.ack({ options });
++            }
++          },
++          reply: async () => undefined,
++          followUp: async () => undefined,
++          editMessage: async () => undefined,
++        },
++      });
++      params.trackEvent?.();
++    } finally {
++      await acknowledge();
++    }
++  });
++}
+diff --git a/extensions/slack/src/monitor/message-handler/dispatch-setup.ts b/extensions/slack/src/monitor/message-handler/dispatch-setup.ts
+index ae0a644c7..f4c19577f 100644
+--- a/extensions/slack/src/monitor/message-handler/dispatch-setup.ts
++++ b/extensions/slack/src/monitor/message-handler/dispatch-setup.ts
+@@ -107,6 +107,10 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
+     prepared.ctxPayload.OriginatingTo ?? prepared.ctxPayload.To ?? prepared.replyTarget;
+   const messageSentHookContext = {
+     sessionKeyForInternalHooks: prepared.ctxPayload.SessionKey ?? route.sessionKey,
++    sessionId: prepared.expectedSessionId,
++    workspaceId: prepared.eventScope?.teamId ?? ctx.teamId,
++    agentId: route.agentId,
++    threadId: statusThreadTs,
+     isGroup: prepared.isRoomish,
+     groupId: prepared.isRoomish ? message.channel : undefined,
+   };
+diff --git a/extensions/slack/src/monitor/message-handler/dispatch.ts b/extensions/slack/src/monitor/message-handler/dispatch.ts
+index a659c315e..d661eb81e 100644
+--- a/extensions/slack/src/monitor/message-handler/dispatch.ts
++++ b/extensions/slack/src/monitor/message-handler/dispatch.ts
+@@ -408,6 +408,18 @@ async function dispatchSlackMessageWithSetup(
+         ...(turnAdoptionLifecycle ? { turnAdoptionLifecycle } : {}),
+         skillFilter: prepared.channelConfig?.skills,
+         sourceReplyDeliveryMode,
++        ...(prepared.routeExpectedSessionId
++          ? {
++              expectedExistingSessionId: prepared.routeExpectedSessionId,
++              pinExpectedExistingSession: true,
++            }
++          : {}),
++        onSessionPrepared: (binding) => {
++          const sessionId = binding.sessionId;
++          if (sessionId) {
++            messageSentHookContext.sessionId = sessionId;
++          }
++        },
+         // Room events are observe-style turns; Slack status indicators imply an
+         // automatic visible reply and can auto-open assistant threads.
+         suppressTyping: suppressRoomEventTyping ? true : undefined,
+diff --git a/extensions/slack/src/monitor/message-handler/prepare.test.ts b/extensions/slack/src/monitor/message-handler/prepare.test.ts
+index 35e14ae42..feadb2d34 100644
+--- a/extensions/slack/src/monitor/message-handler/prepare.test.ts
++++ b/extensions/slack/src/monitor/message-handler/prepare.test.ts
+@@ -3,11 +3,13 @@ import type { App } from "@slack/bolt";
+ import type { RichTextBlock, RichTextSection } from "@slack/types";
+ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+ import {
+-  registerSessionBindingAdapter,
+   unregisterSessionBindingAdapter,
+-  type SessionBindingAdapter,
+   type SessionBindingRecord,
+ } from "openclaw/plugin-sdk/conversation-runtime";
++import {
++  registerSessionBindingAdapterV2,
++  type SessionBindingAdapterV2,
++} from "openclaw/plugin-sdk/thread-bindings-session-runtime";
+ import type { FinalizedMsgContext } from "openclaw/plugin-sdk/reply-runtime";
+ import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
+ import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+@@ -47,6 +49,29 @@ const {
+   upsertChannelPairingRequestMock: vi.fn(),
+ }));
+ 
++function createSlackTestSessionBindingAdapter(
++  resolveByConversationAsync: SessionBindingAdapterV2["resolveByConversationAsync"],
++): SessionBindingAdapterV2 {
++  const assertCurrent = () => {};
++  return {
++    version: 2,
++    assertCurrent,
++    channel: "slack",
++    accountId: "default",
++    capabilities: { bindSupported: false, unbindSupported: false, placements: [] },
++    listBySession: () => [],
++    listBySessionAsync: async () => [],
++    resolveByConversation: () => null,
++    resolveByConversationAsync,
++    inspectByConversationAsync: resolveByConversationAsync,
++    inspectByConversationsAsync: async (refs) => ({
++      bindings: await Promise.all(refs.map((ref) => resolveByConversationAsync(ref))),
++      assertCurrent,
++    }),
++    touchAsync: async () => {},
++  };
++}
++
+ const mediaFetchMock = vi.hoisted(() =>
+   vi.fn<typeof import("../media.runtime.js").fetchWithRuntimeDispatcher>(),
+ );
+@@ -187,6 +212,45 @@ function createSlackMessage(overrides: Partial<SlackMessageEvent>): SlackMessage
+ describe("slack prepareSlackMessage inbound contract", () => {
+   const storeFixture = createSlackSessionStoreFixture("openclaw-slack-thread-");
+ 
++  it("carries an ordinary inbound route through session admission", async () => {
++    const storePath = storeFixture.makeTmpStorePath().storePath;
++    const ctx = createInboundSlackTestContext({
++      cfg: { session: { store: storePath } },
++    });
++    const resolveInboundRoute = vi.fn(async () => ({
++      agentId: "reviewer",
++      sessionKey: "agent:reviewer:slack:direct:U1",
++      expectedSessionId: "session-reviewer-1",
++    }));
++    Object.assign(ctx.channelRuntime, {
++      routing: { inboundRouteContractVersion: 1, resolveInboundRoute },
++    });
++
++    const prepared = await prepareSlackMessage({
++      ctx,
++      account: createSlackAccount(),
++      message: createSlackMessage({ channel: "D123", channel_type: "im" }),
++      opts: { source: "message" },
++    });
++
++    expect(prepared?.route).toMatchObject({
++      agentId: "reviewer",
++      sessionKey: "agent:reviewer:slack:direct:U1",
++      mainSessionKey: "agent:reviewer:main",
++      lastRoutePolicy: "session",
++    });
++    expect(prepared?.turn.record.updateLastRoute).toMatchObject({
++      sessionKey: "agent:reviewer:slack:direct:U1",
++    });
++    expect(prepared?.routeExpectedSessionId).toBe("session-reviewer-1");
++    expect(prepared?.turn.record.expectedSessionId).toBe("session-reviewer-1");
++    expect(resolveInboundRoute).toHaveBeenCalledWith(
++      expect.objectContaining({ channel: "slack" }),
++    );
++    expect(resolveInboundRoute).toHaveBeenCalledOnce();
++  });
++
++
+   beforeEach(() => {
+     clearSlackThreadParticipationCache();
+     enqueueSystemEventMock.mockClear();
+@@ -1477,23 +1541,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
+       boundAt: Date.now(),
+       metadata: {},
+     };
+-    const resolveByConversation: SessionBindingAdapter["resolveByConversation"] = vi.fn((ref) =>
+-      ref.channel === "slack" &&
+-      ref.accountId === "default" &&
+-      ref.conversationId === "100.000" &&
+-      ref.parentConversationId === "C123"
+-        ? binding
+-        : null,
++    const resolveByConversationAsync: SessionBindingAdapterV2["resolveByConversationAsync"] = vi.fn(
++      async (ref) =>
++        ref.channel === "slack" &&
++        ref.accountId === "default" &&
++        ref.conversationId === "100.000" &&
++        ref.parentConversationId === "C123"
++          ? binding
++          : null,
+     );
+-    const touch: NonNullable<SessionBindingAdapter["touch"]> = vi.fn();
+-    const adapter: SessionBindingAdapter = {
+-      channel: "slack",
+-      accountId: "default",
+-      listBySession: () => [],
+-      resolveByConversation,
+-      touch,
+-    };
+-    registerSessionBindingAdapter(adapter);
++    const adapter = createSlackTestSessionBindingAdapter(resolveByConversationAsync);
++    registerSessionBindingAdapterV2(adapter);
+     try {
+       const replies = vi
+         .fn()
+@@ -1519,7 +1577,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
+         ts: "100.000",
+       });
+ 
+-      expect(resolveByConversation).toHaveBeenCalledWith(binding.conversation);
++      expect(resolveByConversationAsync).toHaveBeenCalledWith(binding.conversation);
+       expect(prepared).toBeNull();
+     } finally {
+       unregisterSessionBindingAdapter({ channel: "slack", accountId: "default", adapter });
+@@ -1573,15 +1631,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
+             }
+           : {},
+     };
+-    const adapter: SessionBindingAdapter = {
+-      channel: "slack",
+-      accountId: "default",
+-      listBySession: () => [],
+-      resolveByConversation: (ref) => (ref.conversationId === channel ? binding : null),
+-    };
++    const adapter = createSlackTestSessionBindingAdapter(async (ref) =>
++      ref.conversationId === channel ? binding : null,
++    );
+     const bound = owner === "plugin";
+     if (bound) {
+-      registerSessionBindingAdapter(adapter);
++      registerSessionBindingAdapterV2(adapter);
+     }
+     const rootMessage = createSlackMessage({ channel, channel_type: "channel", text, ts: rootTs });
+     const prepare = (message: SlackMessageEvent, source: "message" | "app_mention") =>
 diff --git a/extensions/slack/src/monitor/message-handler/prepare.ts b/extensions/slack/src/monitor/message-handler/prepare.ts
-index ec463ce71..d093bba0e 100644
+index ec463ce71..285379963 100644
 --- a/extensions/slack/src/monitor/message-handler/prepare.ts
 +++ b/extensions/slack/src/monitor/message-handler/prepare.ts
 @@ -32,7 +32,10 @@ import {
@@ -1254,6 +1611,76 @@ index ec463ce71..d093bba0e 100644
    const directThreadRoutedToDmSession =
      !assistantThreadContext &&
      !agentViewThreadTs &&
+@@ -943,6 +959,43 @@ export async function prepareSlackMessage(params: {
+         rawBody,
+       })
+     : rawBody;
++  const routedMessage = await resolveSlackInteractionRoute({
++    ctx,
++    fallback: { agentId: route.agentId, sessionKey },
++    event: interactionRouteEvent({
++      accountId: account.accountId,
++      workspaceId: opts.eventScope?.teamId ?? ctx.teamId ?? "",
++      conversationId: message.channel,
++      senderId,
++      messageId: message.ts ?? message.event_ts ?? "unknown",
++      content: bodyForAgent,
++      isDirect: isDirectMessage,
++      agentId: route.agentId,
++      sessionKey,
++      ...(threadContext.messageThreadId ? { threadId: threadContext.messageThreadId } : {}),
++    }),
++  });
++  if (!routedMessage) {
++    return drop("inbound-route-dropped");
++  }
++  const routeExpectedSessionId = routedMessage.expectedSessionId;
++  if (routedMessage.agentId !== route.agentId || routedMessage.sessionKey !== sessionKey) {
++    const previousAgentId = route.agentId;
++    route = {
++      ...route,
++      agentId: routedMessage.agentId,
++      sessionKey: routedMessage.sessionKey,
++      mainSessionKey: buildAgentMainSessionKey({
++        agentId: routedMessage.agentId,
++        mainKey: cfg.session?.mainKey,
++      }),
++      lastRoutePolicy: "session",
++    };
++    sessionKey = routedMessage.sessionKey;
++    if (previousAgentId !== routedMessage.agentId) {
++      threadKeys = { sessionKey, parentSessionKey: undefined };
++    }
++  }
+   const ackReaction = resolveAckReaction(cfg, route.agentId, {
+     channel: "slack",
+     accountId: account.accountId,
+@@ -1382,9 +1435,12 @@ export async function prepareSlackMessage(params: {
+     channelConfig,
+     replyTarget,
+     ctxPayload,
++    expectedSessionId: sessionEntry?.sessionId,
++    ...(routeExpectedSessionId ? { routeExpectedSessionId } : {}),
+     sessionDisplayName: sessionEntry?.displayName,
+     turn: {
+       record: {
++        ...(routeExpectedSessionId ? { expectedSessionId: routeExpectedSessionId } : {}),
+         updateLastRoute:
+           isDirectMessage || opts.eventScope
+             ? {
+diff --git a/extensions/slack/src/monitor/message-handler/types.ts b/extensions/slack/src/monitor/message-handler/types.ts
+index b8dfadcdd..e4848d7b6 100644
+--- a/extensions/slack/src/monitor/message-handler/types.ts
++++ b/extensions/slack/src/monitor/message-handler/types.ts
+@@ -28,6 +28,8 @@ export type PreparedSlackMessage = {
+   eventScope?: SlackEventScope;
+   turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"];
+   route: ResolvedAgentRoute;
++  expectedSessionId?: string;
++  routeExpectedSessionId?: string;
+   channelConfig: SlackChannelConfigResolved | null;
+   replyTarget: string;
+   ctxPayload: FinalizedMsgContext;
 diff --git a/extensions/slack/src/send-results.ts b/extensions/slack/src/send-results.ts
 index 3b427ec98..b3d2e0a7b 100644
 --- a/extensions/slack/src/send-results.ts
@@ -1374,6 +1801,18 @@ index c07ade66a..6bfebf275 100644
                },
              }
            : {}),
+diff --git a/packages/worker-runtime/src/worker-task-server.test.ts b/packages/worker-runtime/src/worker-task-server.test.ts
+index cc79d9696..2bed1d7d2 100644
+--- a/packages/worker-runtime/src/worker-task-server.test.ts
++++ b/packages/worker-runtime/src/worker-task-server.test.ts
+@@ -390,3 +390,7 @@ it.each([false, true])("notifies and closes resource receipts after failure=%s",
+   expect(onReplySent.mock.invocationCallOrder[0]).toBeGreaterThan(
+     receipt.postMessage.mock.invocationCallOrder[0]!,
+   );
++  expect(onReplySent.mock.invocationCallOrder[0]).toBeGreaterThan(
++    receipt.close.mock.invocationCallOrder[0]!,
++  );
++});
 diff --git a/src/channels/session.test.ts b/src/channels/session.test.ts
 index 8903501f8..e6c5743f7 100644
 --- a/src/channels/session.test.ts
