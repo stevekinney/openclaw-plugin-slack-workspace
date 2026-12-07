@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Rebase the OpenClaw routing companion patch onto OpenClaw 2026.12.2 (`8c9b2cb0`); upstream now supplies 24 previously patched files, leaving 40 in the companion. The plugin itself is unchanged; see the [routing guide](docs/routing.md).
+- Rebase the OpenClaw routing companion patch onto OpenClaw 2026.12.3 (`c690870c`). The companion patch applies after the Railway template's capture patch; the plugin itself is unchanged. See the [routing guide](docs/routing.md).
 
 ## 0.2.1
 

@@ -1,23 +1,27 @@
 diff --git a/docs/plugins/hooks/messages.md b/docs/plugins/hooks/messages.md
-index dfa4e01..9da172a 100644
+index 6aa67df71..d7cd2e470 100644
 --- a/docs/plugins/hooks/messages.md
 +++ b/docs/plugins/hooks/messages.md
-@@ -12,11 +12,11 @@ Inbound interception, reply takeover, and outbound delivery policy. Part of the
+@@ -12,6 +12,17 @@ Inbound interception, reply takeover, and outbound delivery policy. Part of the
  
- ## Select an existing inbound session
+ ## Message hooks
  
--Hosts exposing `api.runtime.channel.routing.inboundRouteContractVersion === 1` call `resolve_inbound_route` after provider authorization and before session admission. Slack uses this seam for ordinary messages and routed interaction system events. Return `undefined` to retain the native route, `{ agentId, sessionKey, expectedSessionId, reason? }` to select a concrete existing session, or `{ drop: { reason } }` to stop delivery. A drop is terminal; expired controls must not fall through to another session.
-+Hosts exposing `api.runtime.channel.routing.inboundRouteContractVersion === 1` call `resolve_inbound_route` after provider authorization and before session admission. Slack uses this seam for ordinary messages and routed interaction follow-up session events. Return `undefined` to retain the native route, `{ agentId, sessionKey, expectedSessionId, reason? }` to select a concrete existing session, or `{ drop: { reason } }` to stop delivery. A drop is terminal; expired controls must not fall through to another session.
- 
- The event includes the admitted `channel`, `accountId`, `workspaceId`, `conversationId`, `senderId`, `messageId`, `content`, and `isDirect`, plus the default `agentId`/`sessionKey`. Optional `replyToId`, `threadId`, `signal`, and `interaction` fields describe explicit references and interactive callbacks. Interaction facts can include `kind`, `messageTs`, `actionId`, `viewId`, `callbackId`, `reference`, and `privateMetadata`. Treat message text and callback data as untrusted evidence. Honor the cancellation signal and keep classification bounded.
- 
--`expectedSessionId` identifies the exact lifecycle generation, not a session key alias. The host guards metadata recording and actual agent admission against archive, deletion, and reset. Routing preserves the native attachment, transcript, queue, and source reply delivery paths. It does not grant the caller new sender authorization.
++### Select an existing inbound session
++
++Hosts exposing `api.runtime.channel.routing.inboundRouteContractVersion === 1` call `resolve_inbound_route` after provider authorization and before session admission. Slack uses this seam for ordinary messages and routed interaction system events. Return `undefined` to retain the native route, `{ agentId, sessionKey, expectedSessionId, reason? }` to select a concrete existing session, or `{ drop: { reason } }` to stop delivery. A drop is terminal; expired controls must not fall through to another session.
++
++The event includes the admitted `channel`, `accountId`, `workspaceId`, `conversationId`, `senderId`, `messageId`, `content`, and `isDirect`, plus the default `agentId`/`sessionKey`. Optional `replyToId`, `threadId`, `signal`, and `interaction` fields describe explicit references and interactive callbacks. Interaction facts can include `kind`, `messageTs`, `actionId`, `viewId`, `callbackId`, `reference`, and `privateMetadata`. Treat message text and callback data as untrusted evidence. Honor the cancellation signal and keep classification bounded.
++
 +`expectedSessionId` identifies the exact lifecycle generation, not a session key alias. The host guards metadata recording, actual agent admission, and the captured interaction session-event target against archive, deletion, and reset. Routing preserves the native attachment, transcript, queue, and source reply delivery paths. It does not grant the caller new sender authorization.
- 
- For outbound correlation, `message_sent` contexts may include trusted `agentId`, `sessionKey`, `sessionId`, `workspaceId`, and `conversationId`. `ctx.channelId` remains the provider name, such as `slack`; `ctx.conversationId` is the provider-confirmed Slack conversation. Slack emits an observation for each identified message in aggregate receipts, including committed chunks preceding a later send failure. Identity fields remain optional for sends without an originating session. Never reconstruct a concrete generation from a reused session key after delivery.
- 
++
++For outbound correlation, `message_sent` contexts may include trusted `agentId`, `sessionKey`, `sessionId`, `workspaceId`, and `conversationId`. `ctx.channelId` remains the provider name, such as `slack`; `ctx.conversationId` is the provider-confirmed Slack conversation. Slack emits an observation for each identified message in aggregate receipts, including committed chunks preceding a later send failure. Identity fields remain optional for sends without an originating session. Never reconstruct a concrete generation from a reused session key after delivery.
++
++
+ For inbound interception, `before_dispatch` receives the incoming message
+ before ordinary model dispatch. Return `{ handled: true, text: "..." }` to
+ send a final reply, or `{ handled: true }` to handle it without text. This is a
 diff --git a/extensions/slack/src/installation-identity-state.ts b/extensions/slack/src/installation-identity-state.ts
-index aff8067..8c5e8c4 100644
+index aff80674d..8c5e8c445 100644
 --- a/extensions/slack/src/installation-identity-state.ts
 +++ b/extensions/slack/src/installation-identity-state.ts
 @@ -76,6 +76,7 @@ export function captureSlackWorkspaceInstallation(accountId: string) {
@@ -29,7 +33,7 @@ index aff8067..8c5e8c4 100644
  export function isSlackWorkspaceInstallation(accountId: string): boolean {
    return getSlackInstallationKind(accountId) === "workspace";
 diff --git a/extensions/slack/src/monitor/event-scope.ts b/extensions/slack/src/monitor/event-scope.ts
-index 8f437ad..b5be0d5 100644
+index 8f437ad1a..b5be0d53f 100644
 --- a/extensions/slack/src/monitor/event-scope.ts
 +++ b/extensions/slack/src/monitor/event-scope.ts
 @@ -91,7 +91,7 @@ export function resolveSlackInteractionEventScope(
@@ -42,7 +46,7 @@ index 8f437ad..b5be0d5 100644
    const eventScope = resolveSlackMonitorEventScope({
      ctx,
 diff --git a/extensions/slack/src/monitor/events/interaction-event.ts b/extensions/slack/src/monitor/events/interaction-event.ts
-index 58277d8..15aff2a 100644
+index 58277d81a..15aff2a6c 100644
 --- a/extensions/slack/src/monitor/events/interaction-event.ts
 +++ b/extensions/slack/src/monitor/events/interaction-event.ts
 @@ -159,13 +159,21 @@ export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "
@@ -69,23 +73,55 @@ index 58277d8..15aff2a 100644
      return { agentId: route.agentId, sessionKey: route.sessionKey, expectedTarget };
    } catch (error) {
 diff --git a/extensions/slack/src/monitor/events/interactions-routing.ts b/extensions/slack/src/monitor/events/interactions-routing.ts
-index 576678c..c528c7d 100644
---- a/extensions/slack/src/monitor/events/interactions-routing.ts
+new file mode 100644
+index 000000000..2d7dac91b
+--- /dev/null
 +++ b/extensions/slack/src/monitor/events/interactions-routing.ts
-@@ -1,5 +1,9 @@
- import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
- import type { SlackMonitorContext } from "../context.js";
+@@ -0,0 +1,92 @@
++import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
++import type { SlackMonitorContext } from "../context.js";
 +import {
 +  captureSlackInteractionEventRoute,
 +  type SlackInteractionEventRoute,
 +} from "./interaction-event.js";
- 
- type RoutingRuntime = Pick<
-   PluginRuntime["channel"]["routing"],
-@@ -38,6 +42,37 @@ export async function resolveSlackInteractionRoute(params: {
-   } satisfies SlackInteractionRoute;
- }
- 
++
++type RoutingRuntime = Pick<
++  PluginRuntime["channel"]["routing"],
++  "inboundRouteContractVersion" | "resolveInboundRoute"
++>;
++type RouteEvent = Parameters<RoutingRuntime["resolveInboundRoute"]>[0];
++
++export type SlackInteractionRoute = {
++  agentId: string;
++  sessionKey: string;
++  expectedSessionId?: string;
++};
++
++export async function resolveSlackInteractionRoute(params: {
++  ctx: SlackMonitorContext;
++  fallback: SlackInteractionRoute;
++  event: RouteEvent;
++}): Promise<SlackInteractionRoute | null> {
++  const routing = (params.ctx.channelRuntime as PluginRuntime["channel"] | undefined)?.routing as
++    | RoutingRuntime
++    | undefined;
++  if (routing?.inboundRouteContractVersion !== 1) {
++    return params.fallback;
++  }
++  const result = await routing.resolveInboundRoute(params.event);
++  if (!result) {
++    return params.fallback;
++  }
++  if ("drop" in result) {
++    return null;
++  }
++  return {
++    agentId: result.agentId,
++    sessionKey: result.sessionKey,
++    expectedSessionId: result.expectedSessionId,
++  } satisfies SlackInteractionRoute;
++}
++
 +/**
 + * Apply the trusted inbound route to a native interaction follow-up. The default
 + * destination keeps its earlier host capture; a routed session is captured
@@ -117,14 +153,28 @@ index 576678c..c528c7d 100644
 +  return await captureSlackInteractionEventRoute(routed, params.log);
 +}
 +
- export function interactionRouteEvent(params: {
-   accountId: string;
-   workspaceId: string;
++export function interactionRouteEvent(params: {
++  accountId: string;
++  workspaceId: string;
++  conversationId: string;
++  senderId: string;
++  messageId: string;
++  content: string;
++  isDirect: boolean;
++  agentId: string;
++  sessionKey: string;
++  threadId?: string;
++  replyToId?: string;
++  interaction?: RouteEvent["interaction"];
++  signal?: AbortSignal;
++}): RouteEvent {
++  return params as RouteEvent;
++}
 diff --git a/extensions/slack/src/monitor/events/interactions.block-actions.ts b/extensions/slack/src/monitor/events/interactions.block-actions.ts
-index 08ef2e0..adfce4b 100644
+index 9e24c7552..b62ddd097 100644
 --- a/extensions/slack/src/monitor/events/interactions.block-actions.ts
 +++ b/extensions/slack/src/monitor/events/interactions.block-actions.ts
-@@ -46,6 +46,10 @@ import {
+@@ -48,6 +48,10 @@ import {
    captureSlackInteractionEventRoute,
    enqueueSlackInteractionEvent,
  } from "./interaction-event.js";
@@ -132,10 +182,10 @@ index 08ef2e0..adfce4b 100644
 +  interactionRouteEvent,
 +  resolveRoutedSlackInteractionEventRoute,
 +} from "./interactions-routing.js";
+ import { deliverSlackAgentButtonTap } from "./interactions.agent-button.js";
  import { resolveSlackPluginApprovalSender } from "./interactions.approval-sender.js";
  import {
-   buildSlackPluginInteractionData,
-@@ -587,6 +591,7 @@ export function registerSlackBlockActionHandler(params: {
+@@ -619,6 +623,7 @@ export function registerSlackBlockActionHandler(params: {
          channelType: auth.channelType,
          ctx: {
            accountId: runtimeContext.accountId,
@@ -143,7 +193,7 @@ index 08ef2e0..adfce4b 100644
            interactionId: pluginInteractionId,
            conversationId: parsed.channelId ?? "",
            parentConversationId: undefined,
-@@ -609,6 +614,17 @@ export function registerSlackBlockActionHandler(params: {
+@@ -641,6 +646,17 @@ export function registerSlackBlockActionHandler(params: {
          },
          respond: {
            acknowledge: async () => {},
@@ -161,9 +211,9 @@ index 08ef2e0..adfce4b 100644
            reply,
            followUp: reply,
            editMessage: async ({ text, blocks }) => {
-@@ -623,10 +639,39 @@ export function registerSlackBlockActionHandler(params: {
-         return;
-       }
+@@ -659,10 +675,39 @@ export function registerSlackBlockActionHandler(params: {
+       await runAgentTap(auth, agentText);
+       return;
      }
 -    if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
 +    const teamId = args.context.teamId;
@@ -203,17 +253,17 @@ index 08ef2e0..adfce4b 100644
      const targetKind = auth.channelType === "im" ? "user" : "channel";
      const targetId = targetKind === "user" ? parsed.userId : parsed.channelId;
      const deferredTarget = targetId
-@@ -662,7 +707,7 @@ export function registerSlackBlockActionHandler(params: {
+@@ -698,7 +743,7 @@ export function registerSlackBlockActionHandler(params: {
      ].filter(Boolean);
      const accepted = await enqueueSlackInteractionEvent(
-       agentControlText(pluginInteractionData) ?? eventPayload,
+       eventPayload,
 -      route,
 +      routed,
        {
          contextKey: contextParts.join(":"),
          deliveryContext: {
 diff --git a/extensions/slack/src/monitor/events/interactions.modal.ts b/extensions/slack/src/monitor/events/interactions.modal.ts
-index 0cc4049..54a7c0a 100644
+index ebd0de56a..ec933b595 100644
 --- a/extensions/slack/src/monitor/events/interactions.modal.ts
 +++ b/extensions/slack/src/monitor/events/interactions.modal.ts
 @@ -1,5 +1,11 @@
@@ -800,7 +850,7 @@ index 0cc4049..54a7c0a 100644
 +  }
  }
 diff --git a/extensions/slack/src/monitor/events/interactions.test-support.ts b/extensions/slack/src/monitor/events/interactions.test-support.ts
-index 207bee9..a248e3d 100644
+index 207bee95a..a248e3d71 100644
 --- a/extensions/slack/src/monitor/events/interactions.test-support.ts
 +++ b/extensions/slack/src/monitor/events/interactions.test-support.ts
 @@ -90,6 +90,11 @@ type RegisteredViewHandler = Handler<
@@ -842,7 +892,7 @@ index 207bee9..a248e3d 100644
  }
  
 diff --git a/extensions/slack/src/monitor/events/interactions.test.ts b/extensions/slack/src/monitor/events/interactions.test.ts
-index ab99b6f..d526f93 100644
+index 17688663f..c256a9dae 100644
 --- a/extensions/slack/src/monitor/events/interactions.test.ts
 +++ b/extensions/slack/src/monitor/events/interactions.test.ts
 @@ -263,6 +263,205 @@ describe("registerSlackInteractionEvents", () => {
@@ -1073,44 +1123,21 @@ index ab99b6f..d526f93 100644
        summary: "Contract form stored",
        reference: "contract-submission-123",
 diff --git a/extensions/slack/src/monitor/events/interactions.ts b/extensions/slack/src/monitor/events/interactions.ts
-index f0c6009..829440c 100644
+index 8c13caac5..5f1521183 100644
 --- a/extensions/slack/src/monitor/events/interactions.ts
 +++ b/extensions/slack/src/monitor/events/interactions.ts
-@@ -1,5 +1,12 @@
--import type { AllMiddlewareArgs, SlackShortcutMiddlewareArgs } from "@slack/bolt";
-+import { randomUUID } from "node:crypto";
-+import type {
-+  AllMiddlewareArgs,
-+  SlackOptionsMiddlewareArgs,
-+  SlackShortcutMiddlewareArgs,
-+} from "@slack/bolt";
- import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-+import { dispatchSlackPluginInteractiveHandler } from "../../interactive-dispatch.js";
-+import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
- import { authorizeSlackSystemEventSender } from "../auth.js";
- import type { SlackMonitorContext } from "../context.js";
- import { resolveSlackDeferredActionTarget } from "../deferred-action-routing.js";
-@@ -8,6 +15,11 @@ import {
+@@ -9,6 +9,10 @@ import {
    captureSlackInteractionEventRoute,
    enqueueSlackInteractionEvent,
  } from "./interaction-event.js";
 +import {
 +  interactionRouteEvent,
 +  resolveRoutedSlackInteractionEventRoute,
-+  resolveSlackInteractionRoute,
 +} from "./interactions-routing.js";
  import { registerSlackBlockActionHandler } from "./interactions.block-actions.js";
  import { registerModalLifecycleHandler } from "./interactions.modal.js";
  
-@@ -20,6 +32,7 @@ export function registerSlackInteractionEvents(params: {
- }) {
-   const { ctx, trackEvent } = params;
-   registerSlackBlockActionHandler(params);
-+  registerSlackOptionsHandler(params);
-   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
-     const { ack, body } = args;
-     await ack();
-@@ -94,7 +107,34 @@ export function registerSlackInteractionEvents(params: {
+@@ -96,7 +100,34 @@ export function registerSlackInteractionEvents(params: {
        threadTs,
        eventScope,
      });
@@ -1146,35 +1173,8 @@ index f0c6009..829440c 100644
      if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
        return;
      }
-@@ -221,7 +261,7 @@ function registerSlackOptionsHandler(params: {
-         },
-       }),
-     });
--    if (!routed) {
-+    if (!routed || !runtimeContext.isRuntimePolicyCurrent()) {
-       await args.ack({ options: [] });
-       return;
-     }
-diff --git a/extensions/slack/src/monitor/message-handler/prepare.test.ts b/extensions/slack/src/monitor/message-handler/prepare.test.ts
-index 8090635..0a9bb0d 100644
---- a/extensions/slack/src/monitor/message-handler/prepare.test.ts
-+++ b/extensions/slack/src/monitor/message-handler/prepare.test.ts
-@@ -1,4 +1,5 @@
- import fs from "node:fs/promises";
-+import { expectDefined } from "@openclaw/normalization-core";
- import type { App } from "@slack/bolt";
- import type { RichTextBlock, RichTextSection } from "@slack/types";
- import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-@@ -217,6 +218,7 @@ describe("slack prepareSlackMessage inbound contract", () => {
-       sessionKey: "agent:reviewer:slack:direct:U1",
-     });
-     expect(prepared?.routeExpectedSessionId).toBe("session-reviewer-1");
-+    expect(prepared?.turn.record.expectedSessionId).toBe("session-reviewer-1");
-     expect(resolveInboundRoute).toHaveBeenCalledWith(expect.objectContaining({ channel: "slack" }));
-     expect(resolveInboundRoute).toHaveBeenCalledOnce();
-   });
 diff --git a/extensions/slack/src/monitor/message-handler/prepare.ts b/extensions/slack/src/monitor/message-handler/prepare.ts
-index ed8f51a..77a1db1 100644
+index ec463ce71..d093bba0e 100644
 --- a/extensions/slack/src/monitor/message-handler/prepare.ts
 +++ b/extensions/slack/src/monitor/message-handler/prepare.ts
 @@ -32,7 +32,10 @@ import {
@@ -1229,7 +1229,7 @@ index ed8f51a..77a1db1 100644
      !assistantThreadContext &&
      !agentViewThreadTs &&
 diff --git a/extensions/slack/src/send-results.ts b/extensions/slack/src/send-results.ts
-index 3b427ec..b3d2e0a 100644
+index 3b427ec98..b3d2e0a7b 100644
 --- a/extensions/slack/src/send-results.ts
 +++ b/extensions/slack/src/send-results.ts
 @@ -15,7 +15,7 @@ export function mergeSlackSendResults(results: readonly SlackSendResult[]): Slac
@@ -1242,7 +1242,7 @@ index 3b427ec..b3d2e0a 100644
      ...lastResult,
      receipt,
 diff --git a/extensions/slack/src/send.blocks.test.ts b/extensions/slack/src/send.blocks.test.ts
-index 4190f7d..dd0d21b 100644
+index 4190f7da3..dd0d21b18 100644
 --- a/extensions/slack/src/send.blocks.test.ts
 +++ b/extensions/slack/src/send.blocks.test.ts
 @@ -2,6 +2,7 @@ import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-run
@@ -1272,7 +1272,7 @@ index 4190f7d..dd0d21b 100644
      "uses the ordered accessibility text without rendering a discarded fallback (native=%s)",
      async (native) => {
 diff --git a/extensions/slack/src/send.ts b/extensions/slack/src/send.ts
-index c74c16d..009fd86 100644
+index c07ade66a..6bfebf275 100644
 --- a/extensions/slack/src/send.ts
 +++ b/extensions/slack/src/send.ts
 @@ -49,6 +49,7 @@ import {
@@ -1283,7 +1283,7 @@ index c74c16d..009fd86 100644
  import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
  import type { SlackEventScope } from "./monitor/event-scope.js";
  import { isSlackInvalidBlocksError } from "./native-data-blocks.js";
-@@ -841,6 +842,7 @@ export async function sendMessageSlack(
+@@ -840,6 +841,7 @@ export async function sendMessageSlack(
              ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
            });
        const deliveredResults: SlackSendResult[] = [];
@@ -1291,7 +1291,7 @@ index c74c16d..009fd86 100644
        const reportDelivery = async (
          result: SlackSendResult,
          deliveredBlocks?: (Block | KnownBlock)[],
-@@ -849,15 +851,19 @@ export async function sendMessageSlack(
+@@ -848,15 +850,19 @@ export async function sendMessageSlack(
          // actual posted card so uploads and text chunks cannot steal finalization.
          // Keep private accepted blocks so finalization can retain unrelated controls.
          const slackQuestionActionIds = resolveSlackQuestionActionIds(deliveredBlocks);
@@ -1318,7 +1318,7 @@ index c74c16d..009fd86 100644
            : result;
          deliveredResults.push(deliveryResult);
          await opts.onDeliveryResult?.(deliveryResult);
-@@ -1086,23 +1092,25 @@ export async function sendMessageSlack(
+@@ -1085,23 +1091,25 @@ export async function sendMessageSlack(
            replyBroadcast: carriesPrimaryMessageOptions ? opts.replyBroadcast : undefined,
            metadata,
          });
@@ -1349,7 +1349,7 @@ index c74c16d..009fd86 100644
              }
            : {}),
 diff --git a/src/channels/session.test.ts b/src/channels/session.test.ts
-index 8903501..e6c5743 100644
+index 8903501f8..e6c5743f7 100644
 --- a/src/channels/session.test.ts
 +++ b/src/channels/session.test.ts
 @@ -145,4 +145,19 @@ describe("recordInboundSession", () => {
@@ -1373,10 +1373,10 @@ index 8903501..e6c5743 100644
 +  });
  });
 diff --git a/src/channels/session.ts b/src/channels/session.ts
-index 73a43bc..fb6c12e 100644
+index ae8403061..2877035e4 100644
 --- a/src/channels/session.ts
 +++ b/src/channels/session.ts
-@@ -39,8 +39,12 @@ export async function recordInboundSession(
+@@ -38,8 +38,12 @@ export async function recordInboundSession(
      groupResolution,
      createIfMissing,
      assertCommitAllowed: params.assertAuthority,
@@ -1390,7 +1390,7 @@ index 73a43bc..fb6c12e 100644
        await Promise.resolve(params.onRecordError(err));
      } catch {
 diff --git a/src/channels/turn/execution.ts b/src/channels/turn/execution.ts
-index 845503f..de04fd7 100644
+index 845503f6b..de04fd707 100644
 --- a/src/channels/turn/execution.ts
 +++ b/src/channels/turn/execution.ts
 @@ -222,6 +222,7 @@ export async function runPreparedChannelTurnCore<
@@ -1402,7 +1402,7 @@ index 845503f..de04fd7 100644
            groupResolution: params.record?.groupResolution,
            createIfMissing: params.record?.createIfMissing,
 diff --git a/src/channels/turn/lifecycle.ts b/src/channels/turn/lifecycle.ts
-index 6098f52..40d6526 100644
+index 40c94067b..778791cc5 100644
 --- a/src/channels/turn/lifecycle.ts
 +++ b/src/channels/turn/lifecycle.ts
 @@ -65,6 +65,7 @@ import {
@@ -1424,17 +1424,15 @@ index 6098f52..40d6526 100644
      assertChannelAuthority: params.assertAuthority,
      ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
        agentRun = [start.runId, start.executionIdentityToken];
-@@ -418,8 +420,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
+@@ -418,6 +420,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
        to: resolveInboundReplyHookTarget(params.ctxPayload, hookCtx),
        accountId: params.accountId,
        sessionKeyForInternalHooks: group?.ctx.SessionKey ?? params.routeSessionKey,
--      sessionId: preparedSessionId,
--      agentId: params.agentId,
 +      ...preparedSession.provenance(params.agentId),
        runId: group ? group.runState.runId : agentRun[0],
        isGroup: hookCtx.isGroup,
        groupId: hookCtx.groupId,
-@@ -488,7 +489,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
+@@ -486,7 +489,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
          cfg: params.cfg,
          channel: params.channel,
          accountId: params.accountId,
@@ -1445,7 +1443,7 @@ index 6098f52..40d6526 100644
          executionIdentityToken: agentRun[1],
 diff --git a/src/channels/turn/prepared-session.test.ts b/src/channels/turn/prepared-session.test.ts
 new file mode 100644
-index 0000000..25b07d0
+index 000000000..25b07d060
 --- /dev/null
 +++ b/src/channels/turn/prepared-session.test.ts
 @@ -0,0 +1,28 @@
@@ -1479,7 +1477,7 @@ index 0000000..25b07d0
 +});
 diff --git a/src/channels/turn/prepared-session.ts b/src/channels/turn/prepared-session.ts
 new file mode 100644
-index 0000000..360947f
+index 000000000..360947fa2
 --- /dev/null
 +++ b/src/channels/turn/prepared-session.ts
 @@ -0,0 +1,25 @@
@@ -1509,7 +1507,7 @@ index 0000000..360947f
 +  };
 +}
 diff --git a/src/channels/turn/types.ts b/src/channels/turn/types.ts
-index ceac551..9e31307 100644
+index fcc110f5d..f80149b8f 100644
 --- a/src/channels/turn/types.ts
 +++ b/src/channels/turn/types.ts
 @@ -8,7 +8,10 @@ import type {
@@ -1524,7 +1522,7 @@ index ceac551..9e31307 100644
  import type { HistoryEntry, HistoryMediaEntry } from "../../auto-reply/reply/history.types.js";
  import type { DispatchReplyWithBufferedBlockDispatcher } from "../../auto-reply/reply/provider-dispatcher.types.js";
  import type {
-@@ -315,7 +318,9 @@ export type AssembledChannelTurn = ChannelTurnContext & {
+@@ -313,7 +316,9 @@ export type AssembledChannelTurn = ChannelTurnContext & {
    toolsAllow?: string[];
    /** Reply options plus the opaque native command ownership decision carried by channel turns. */
    replyOptions?: Omit<GetReplyOptions, "onBlockReply" | "onPreparedBlockReply"> &
@@ -1536,7 +1534,7 @@ index ceac551..9e31307 100644
    /** Instance-bound reply dispatcher supplied by the owning plugin runtime. */
    dispatchReplyFromConfig?: DispatchReplyFromConfig;
 diff --git a/src/config/sessions/session-accessor.sqlite-entry.ts b/src/config/sessions/session-accessor.sqlite-entry.ts
-index 06576f6..93b8a0d 100644
+index 06576f688..93b8a0d09 100644
 --- a/src/config/sessions/session-accessor.sqlite-entry.ts
 +++ b/src/config/sessions/session-accessor.sqlite-entry.ts
 @@ -637,6 +637,9 @@ export async function recordInboundSessionMeta(
@@ -1550,7 +1548,7 @@ index 06576f6..93b8a0d 100644
      },
      {
 diff --git a/src/config/sessions/session-entry-patch-operation.ts b/src/config/sessions/session-entry-patch-operation.ts
-index 2ccc76d..40ca8c9 100644
+index 2ccc76d59..40ca8c9ef 100644
 --- a/src/config/sessions/session-entry-patch-operation.ts
 +++ b/src/config/sessions/session-entry-patch-operation.ts
 @@ -95,6 +95,8 @@ type SessionEntryPatchStep = (
@@ -1580,7 +1578,7 @@ index 2ccc76d..40ca8c9 100644
          prepared: operation.metadata,
          existing: existingEntry,
 diff --git a/src/cron/delivery.failure-notify.test.ts b/src/cron/delivery.failure-notify.test.ts
-index 5dc7c18..15cae88 100644
+index 5dc7c1893..15cae8819 100644
 --- a/src/cron/delivery.failure-notify.test.ts
 +++ b/src/cron/delivery.failure-notify.test.ts
 @@ -68,6 +68,23 @@ describe("sendCronAnnouncePayloadStrict", () => {
@@ -1608,7 +1606,7 @@ index 5dc7c18..15cae88 100644
      const job = makeJob({ kind: "command", argv: ["/bin/echo", "Readiness 65 today"] });
      const payloads = [
 diff --git a/src/cron/delivery.ts b/src/cron/delivery.ts
-index 838383c..fb426f4 100644
+index 838383cbe..fb426f4ce 100644
 --- a/src/cron/delivery.ts
 +++ b/src/cron/delivery.ts
 @@ -43,6 +43,8 @@ type CronAnnounceTarget = {
@@ -1629,7 +1627,7 @@ index 838383c..fb426f4 100644
    const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
    let recipientReached = false;
 diff --git a/src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts b/src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts
-index 882a63f..a243d62 100644
+index 882a63f26..a243d62d0 100644
 --- a/src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts
 +++ b/src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts
 @@ -450,6 +450,22 @@ describe("dispatchCronDelivery", () => {
@@ -1656,7 +1654,7 @@ index 882a63f..a243d62 100644
      const reply = "AUTOMATION_FAILED\nNo shell tool is available in this run.";
      childResult.mockResolvedValue({
 diff --git a/src/cron/isolated-agent/delivery-dispatch.ts b/src/cron/isolated-agent/delivery-dispatch.ts
-index d58102d..9b5c820 100644
+index d58102d23..9b5c82086 100644
 --- a/src/cron/isolated-agent/delivery-dispatch.ts
 +++ b/src/cron/isolated-agent/delivery-dispatch.ts
 @@ -348,6 +348,8 @@ export async function dispatchCronDelivery(
@@ -1669,7 +1667,7 @@ index d58102d..9b5c820 100644
          payload: deliveryPayloads,
          admittedReasoning: true,
 diff --git a/src/infra/outbound/deliver-queue.ts b/src/infra/outbound/deliver-queue.ts
-index 99c3f4b..e244acb 100644
+index 99c3f4bdc..e244acb35 100644
 --- a/src/infra/outbound/deliver-queue.ts
 +++ b/src/infra/outbound/deliver-queue.ts
 @@ -294,6 +294,8 @@ async function runOutboundDeliveryWithQueue(
@@ -1682,10 +1680,10 @@ index 99c3f4b..e244acb 100644
          runId: params.replyPayloadSendingHook?.runId,
          logPrefix: OUTBOUND_DELIVERY_LOG_SCOPE,
 diff --git a/src/infra/outbound/message-sent-hook.ts b/src/infra/outbound/message-sent-hook.ts
-index 735d340..4ea8fb2 100644
+index 5c4c83337..652833eef 100644
 --- a/src/infra/outbound/message-sent-hook.ts
 +++ b/src/infra/outbound/message-sent-hook.ts
-@@ -112,6 +112,8 @@ export function createOutboundMessageSentEmitter(
+@@ -103,6 +103,8 @@ export function createOutboundMessageSentEmitter(
        to: params.to,
        accountId: params.accountId,
        sessionKeyForInternalHooks,
@@ -1695,7 +1693,7 @@ index 735d340..4ea8fb2 100644
        runId: params.preparedBatch?.runId,
        logPrefix,
 diff --git a/src/infra/outbound/session-context.test.ts b/src/infra/outbound/session-context.test.ts
-index 33ad6db..bda815a 100644
+index 33ad6db25..bda815a88 100644
 --- a/src/infra/outbound/session-context.test.ts
 +++ b/src/infra/outbound/session-context.test.ts
 @@ -15,6 +15,22 @@ beforeEach(() => {
@@ -1722,19 +1720,28 @@ index 33ad6db..bda815a 100644
      resolveSessionAgentIdMock.mockImplementationOnce(({ agentId }: { agentId?: string }) => {
        if (!agentId) {
 diff --git a/src/infra/outbound/session-context.ts b/src/infra/outbound/session-context.ts
-index 403a15e..b651a5f 100644
+index 78933ff7d..e27091766 100644
 --- a/src/infra/outbound/session-context.ts
 +++ b/src/infra/outbound/session-context.ts
-@@ -67,6 +67,8 @@ export type OutboundSessionContext = {
+@@ -29,6 +29,8 @@ export type OutboundSessionContext = {
+    * producing turn must leave it unset and use `policyKey` instead.
+    */
+   key?: string;
++  /** Producer identity used to avoid echoing a confirmed send into its source transcript. */
++  transcriptProducerKey?: string;
+   /**
+    * Session key used for policy resolution when delivery differs from the
+    * control session. Used to look up silent-reply policy, send rate limits,
+@@ -65,6 +67,8 @@ export type OutboundSessionContext = {
  export function buildOutboundSessionContext(params: {
    cfg: OpenClawConfig;
    sessionKey?: string | null;
 +  /** @internal Producer identity for confirmed destination history only. */
 +  transcriptProducerSessionKey?: string | null;
-   sessionId?: string | null;
    policySessionKey?: string | null;
    conversationType?: string | null;
-@@ -80,6 +82,7 @@ export function buildOutboundSessionContext(params: {
+   isGroup?: boolean | null;
+@@ -77,6 +81,7 @@ export function buildOutboundSessionContext(params: {
  }): OutboundSessionContext | undefined {
    const key = normalizeOptionalString(params.sessionKey);
    const policyKey = normalizeOptionalString(params.policySessionKey);
@@ -1742,16 +1749,16 @@ index 403a15e..b651a5f 100644
    const deliveryRoute = parseSessionDeliveryRoute(policyKey ?? key);
    const declaredChatType = normalizeChatType(params.conversationType ?? undefined);
    const groupChatType =
-@@ -102,6 +105,7 @@ export function buildOutboundSessionContext(params: {
+@@ -99,6 +104,7 @@ export function buildOutboundSessionContext(params: {
      : explicitAgentId;
    const context: OutboundSessionContext = {
      ...(key ? { key } : {}),
 +    ...(transcriptProducerKey ? { transcriptProducerKey } : {}),
-     ...(normalizeOptionalString(params.sessionId)
-       ? { sessionId: normalizeOptionalString(params.sessionId) }
-       : {}),
+     ...(policyKey ? { policyKey } : {}),
+     ...(conversationType ? { conversationType } : {}),
+     ...(conversationKind ? { conversationKind } : {}),
 diff --git a/src/infra/system-events.test.ts b/src/infra/system-events.test.ts
-index e73f2dd..aa61a06 100644
+index e73f2ddb8..aa61a065d 100644
 --- a/src/infra/system-events.test.ts
 +++ b/src/infra/system-events.test.ts
 @@ -64,6 +64,31 @@ const route = { channel: "telegram", to: "-100123", threadId: "42" };
@@ -1787,7 +1794,7 @@ index e73f2dd..aa61a06 100644
      "%s settles surviving batch members after one occurrence disappears",
      (action) => {
 diff --git a/src/infra/system-events.ts b/src/infra/system-events.ts
-index d3788a1..e362db4 100644
+index 076b66904..0867b206e 100644
 --- a/src/infra/system-events.ts
 +++ b/src/infra/system-events.ts
 @@ -45,6 +45,7 @@ export type SystemEvent = {
@@ -1798,7 +1805,7 @@ index d3788a1..e362db4 100644
  };
  
  const MAX_EVENTS = 20;
-@@ -161,6 +162,7 @@ registerSystemEventStoreOwner(SYSTEM_EVENT_QUEUES_KEY, () => {
+@@ -167,6 +168,7 @@ registerSystemEventStoreOwner(SYSTEM_EVENT_QUEUES_KEY, () => {
  type SystemEventOptions = {
    sessionKey: string;
    sessionStorePath?: string | null;
@@ -1806,7 +1813,7 @@ index d3788a1..e362db4 100644
    contextKey?: string | null;
    deliveryContext?: DeliveryContext;
    /** Replace the pending event for this context and delivery route. Requires contextKey. */
-@@ -316,6 +318,9 @@ function enqueueOwnedSystemEventEntry(
+@@ -322,6 +324,9 @@ function enqueueOwnedSystemEventEntry(
        text: cleaned,
        ts: Date.now(),
        ...(sessionStorePath === undefined ? {} : { sessionStorePath }),
@@ -1817,7 +1824,7 @@ index d3788a1..e362db4 100644
        deliveryContext: normalizedDeliveryContext,
      },
 diff --git a/src/plugins/hook-types.ts b/src/plugins/hook-types.ts
-index 473e20d..5ef302e 100644
+index 1010f39b1..a98adc1b0 100644
 --- a/src/plugins/hook-types.ts
 +++ b/src/plugins/hook-types.ts
 @@ -42,6 +42,8 @@ import type {
@@ -1829,7 +1836,7 @@ index 473e20d..5ef302e 100644
  } from "./hook-message.types.js";
  import { MODEL_HOOK_METADATA, type ModelRequestHooks } from "./hook-model.types.js";
  import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.types.js";
-@@ -178,6 +180,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
+@@ -176,6 +178,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
    before_install: { modifyingTimeoutMs: 15_000 },
    before_agent_run: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
    resolve_exec_env: { modifyingTimeoutMs: 15_000 },
@@ -1838,7 +1845,7 @@ index 473e20d..5ef302e 100644
  
  export const isPluginHookName = (hookName: unknown): hookName is PluginHookName =>
 diff --git a/src/plugins/hooks.ts b/src/plugins/hooks.ts
-index ac5a1f4..3359bfb 100644
+index b09ff4ffa..a3b67aeb3 100644
 --- a/src/plugins/hooks.ts
 +++ b/src/plugins/hooks.ts
 @@ -962,6 +962,17 @@ export function createHookRunner(
@@ -1860,7 +1867,7 @@ index ac5a1f4..3359bfb 100644
      runBeforeModelResolve: bindModifyingHook("before_model_resolve", {
        mergeResults: (acc, next) => ({
 diff --git a/src/plugins/loader-runtime-load.ts b/src/plugins/loader-runtime-load.ts
-index c363bc3..7817747 100644
+index c363bc329..7817747c3 100644
 --- a/src/plugins/loader-runtime-load.ts
 +++ b/src/plugins/loader-runtime-load.ts
 @@ -94,6 +94,21 @@ const authAvailability = Object.freeze(
@@ -1894,7 +1901,7 @@ index c363bc3..7817747 100644
    },
    get capabilityCatalogContext() {
 diff --git a/src/plugins/runtime/runtime-channel.ts b/src/plugins/runtime/runtime-channel.ts
-index b3ed97b..3e7ef1a 100644
+index adb66a5bc..7f3cd1e52 100644
 --- a/src/plugins/runtime/runtime-channel.ts
 +++ b/src/plugins/runtime/runtime-channel.ts
 @@ -101,6 +101,7 @@ import {
@@ -1914,7 +1921,7 @@ index b3ed97b..3e7ef1a 100644
  import type { PluginRuntime } from "./types.js";
  
 diff --git a/src/plugins/runtime/runtime-session-events.test.ts b/src/plugins/runtime/runtime-session-events.test.ts
-index 6546611..a1c0c7f 100644
+index 65466117c..a1c0c7f49 100644
 --- a/src/plugins/runtime/runtime-session-events.test.ts
 +++ b/src/plugins/runtime/runtime-session-events.test.ts
 @@ -51,6 +51,18 @@ beforeEach(() => {
@@ -1937,7 +1944,7 @@ index 6546611..a1c0c7f 100644
      const expectedTarget = await captureTarget();
      expect(Object.isFrozen(expectedTarget)).toBe(true);
 diff --git a/src/plugins/runtime/runtime-session-events.ts b/src/plugins/runtime/runtime-session-events.ts
-index dd9b6fd..7519ac6 100644
+index dd9b6fd6f..7519ac616 100644
 --- a/src/plugins/runtime/runtime-session-events.ts
 +++ b/src/plugins/runtime/runtime-session-events.ts
 @@ -23,6 +23,10 @@ const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
