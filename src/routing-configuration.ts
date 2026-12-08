@@ -8,10 +8,16 @@ export type RoutingRule = {
   target: SessionTarget;
 };
 
+/**
+ * "thread" gives every Slack thread in a routed direct message its own session;
+ * "shared" sends every routed direct message to the configured session itself.
+ */
+export type DirectMessageSessionScope = "thread" | "shared";
+
 export type RoutingConfigurationInput = {
   enabled?: boolean;
   accountId?: string;
-  directMessages?: { defaultTarget?: SessionTarget; rules?: RoutingRule[] };
+  directMessages?: { sessionScope?: DirectMessageSessionScope; defaultTarget?: SessionTarget; rules?: RoutingRule[] };
   semanticReplies?: {
     enabled?: boolean;
     windowSeconds?: number;
@@ -28,7 +34,7 @@ export type RoutingConfigurationInput = {
 export type ResolvedRoutingConfiguration = {
   enabled: true;
   accountId: string;
-  directMessages: { defaultTarget?: SessionTarget; rules: RoutingRule[] };
+  directMessages: { sessionScope: DirectMessageSessionScope; defaultTarget?: SessionTarget; rules: RoutingRule[] };
   semanticReplies: { enabled: boolean; windowSeconds: number; maximumCandidates: number };
   retention: {
     messageDays: number;
@@ -91,10 +97,12 @@ export function resolveRoutingConfiguration(raw: unknown): ResolvedRoutingConfig
   if (raw.enabled !== true) return undefined;
   const accountId = raw.accountId === undefined ? "default" : stringValue(raw.accountId, "routing.accountId");
 
-  let directMessages: ResolvedRoutingConfiguration["directMessages"] = { rules: [] };
+  let directMessages: ResolvedRoutingConfiguration["directMessages"] = { sessionScope: "thread", rules: [] };
   if (raw.directMessages !== undefined) {
     if (!isRecord(raw.directMessages)) throw new Error("routing.directMessages must be an object");
-    assertKeys(raw.directMessages, ["defaultTarget", "rules"], "routing.directMessages");
+    assertKeys(raw.directMessages, ["sessionScope", "defaultTarget", "rules"], "routing.directMessages");
+    const sessionScope = raw.directMessages.sessionScope === undefined ? "thread" : raw.directMessages.sessionScope;
+    if (sessionScope !== "thread" && sessionScope !== "shared") throw new Error('routing.directMessages.sessionScope must be "thread" or "shared"');
     const defaultTarget = raw.directMessages.defaultTarget === undefined ? undefined : targetValue(raw.directMessages.defaultTarget, "routing.directMessages.defaultTarget");
     const inputRules = raw.directMessages.rules === undefined ? [] : raw.directMessages.rules;
     if (!Array.isArray(inputRules) || inputRules.length > 100) throw new Error("routing.directMessages.rules must contain at most 100 rules");
@@ -117,7 +125,7 @@ export function resolveRoutingConfiguration(raw: unknown): ResolvedRoutingConfig
       if (seen.has(key)) throw new Error("Duplicate equally specific routing rule");
       seen.add(key);
     }
-    directMessages = { defaultTarget, rules };
+    directMessages = { sessionScope, defaultTarget, rules };
   }
 
   const semanticInput = isRecord(raw.semanticReplies) ? raw.semanticReplies : raw.semanticReplies === undefined ? {} : undefined;

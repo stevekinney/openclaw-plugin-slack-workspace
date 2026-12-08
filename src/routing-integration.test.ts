@@ -15,12 +15,29 @@ describe("registered Slack routing", () => {
   beforeEach(resetWorkspaceCache);
 
   it("resolves configured targets without trusted-plugin Gateway privileges", async () => {
-    const host = routingTestHost({ enabled: true, directMessages: { defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
+    const host = routingTestHost({ enabled: true, directMessages: { sessionScope: "shared", defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
     host.api.runtime.gateway.request = vi.fn(async () => { throw new Error("Gateway requests are only available to bundled or trusted official plugins"); });
     await withMockFetch(({ method }) => response(method), async () => {
       expect(await host.hooks.get("resolve_inbound_route")!(incoming, {})).toMatchObject({ expectedSessionId: "default-id" });
     });
     expect(host.api.runtime.gateway.request).not.toHaveBeenCalled();
+  });
+
+  it("gives each direct-message thread its own session and never pins it", async () => {
+    const host = routingTestHost({ enabled: true, directMessages: { defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
+    const route = host.hooks.get("resolve_inbound_route")!;
+    await withMockFetch(({ method }) => response(method), async () => {
+      // A new thread has no session yet: the host creates it, so nothing is expected of it.
+      const first = await route({ ...incoming, threadId: "2000.000001" }, {});
+      expect(first).toEqual({ agentId: "main", sessionKey: "agent:main:default:thread:2000.000001", reason: "direct-message-thread" });
+      host.sessions.set("agent:main:default:thread:2000.000001", { key: "agent:main:default:thread:2000.000001", agentId: "main", sessionId: "thread-id" });
+      expect(await route({ ...incoming, messageId: "2000.000009", threadId: "2000.000001" }, {})).toMatchObject({ sessionKey: "agent:main:default:thread:2000.000001", expectedSessionId: "thread-id" });
+      // An unrelated top-level message starts its own session instead of joining the first.
+      expect(await route({ ...incoming, messageId: "3000.000001" }, {})).toMatchObject({ sessionKey: "agent:main:default:thread:3000.000001" });
+      host.sessions.set("agent:main:default:thread:2000.000001", { key: "agent:main:default:thread:2000.000001", agentId: "main", sessionId: "thread-id", archivedAt: Date.now() });
+      expect(await route({ ...incoming, messageId: "2000.000010", threadId: "2000.000001" }, {})).toMatchObject({ sessionKey: "agent:main:default", expectedSessionId: "default-id", reason: "direct-message-default" });
+    });
+    expect(host.namespaces.get("slack-routing-targets")?.size).toBe(1);
   });
 
   it.each([
@@ -78,7 +95,7 @@ describe("registered Slack routing", () => {
   });
 
   it("does not revive an archived origin and drops its interactive controls", async () => {
-    const host = routingTestHost({ enabled: true, directMessages: { defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
+    const host = routingTestHost({ enabled: true, directMessages: { sessionScope: "shared", defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
     await withMockFetch(({ method }) => response(method), async () => {
       await host.run("slack_blocks_send", { text: "Ready", blocks: [{ type: "divider" }] });
       host.sessions.set("agent:main:origin", { key: "agent:main:origin", agentId: "main", sessionId: "origin-id", archivedAt: Date.now() });
@@ -88,7 +105,7 @@ describe("registered Slack routing", () => {
   });
 
   it("pins fixed DM rules across resets and plugin restarts", async () => {
-    const host = routingTestHost({ enabled: true, directMessages: { defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
+    const host = routingTestHost({ enabled: true, directMessages: { sessionScope: "shared", defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
     await withMockFetch(({ method }) => response(method), async () => {
       expect(await host.hooks.get("resolve_inbound_route")!(incoming, {})).toMatchObject({ expectedSessionId: "default-id" });
       host.sessions.set("agent:main:default", { key: "agent:main:default", agentId: "main", sessionId: "replacement" });

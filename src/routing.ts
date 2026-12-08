@@ -6,7 +6,7 @@ import { createInteractionManager } from "./interactions.js";
 import { resolveRoutingConfiguration, type SessionTarget } from "./routing-configuration.js";
 import { classifyRecentReply } from "./routing-model.js";
 import { createOutboundRouting, toolOrigin } from "./routing-outbound.js";
-import { resolveMessageRoute, type RoutingTarget } from "./routing-resolver.js";
+import { resolveMessageRoute, type RoutingTarget, type ThreadRoutingTarget } from "./routing-resolver.js";
 import { createRoutingStorage, type SlackAddress } from "./routing-storage.js";
 import { resolveToolConfig, type ToolIntegrations } from "./tool.js";
 
@@ -27,7 +27,8 @@ export type InboundRouteEvent = {
   signal?: AbortSignal;
   interaction?: { kind: string; messageTs?: string; actionId?: string; viewId?: string; callbackId?: string; reference?: string; privateMetadata?: string };
 };
-type RouteResult = { agentId: string; sessionKey: string; expectedSessionId: string; reason?: string } | { drop: { reason: string } };
+// Without `expectedSessionId` the host admits the turn to whichever session owns the key, creating it when absent.
+type RouteResult = { agentId: string; sessionKey: string; expectedSessionId?: string; reason?: string } | { drop: { reason: string } };
 type InboundRouteHost = {
   on(name: "resolve_inbound_route", handler: (event: InboundRouteEvent) => Promise<RouteResult | undefined>): void;
   runtime: {
@@ -85,6 +86,21 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
     return { ...target, sessionId: session.sessionId };
   }
 
+  /** A thread session is created by its first message, so absence is routable and is never pinned. */
+  async function resolveThreadTarget(target: SessionTarget): Promise<ThreadRoutingTarget | undefined> {
+    if (target.sessionKey.split(":")[1] !== target.agentId) return undefined;
+    const session = await getSessionEntryAsync({
+      agentId: target.agentId,
+      sessionKey: target.sessionKey,
+      storePath: resolveStorePath(api.config.session?.store, { agentId: target.agentId }),
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    if (!session) return target;
+    if (typeof session.sessionId !== "string" || session.archivedAt !== undefined && session.archivedAt !== null) return undefined;
+    return { ...target, sessionId: session.sessionId };
+  }
+
   const interactions = createInteractionManager(api, configuration, resolveTarget);
   api.registerInteractiveHandler({ channel: "slack", namespace: "slack-workspace", handler: interactions.handle });
   api.on("resolve_inbound_route", async (event: InboundRouteEvent) => {
@@ -112,6 +128,7 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
       isDirect: event.isDirect, replyToTs, threadTs: event.threadId,
     }, event.interaction ? { ...configuration, semanticReplies: { ...configuration.semanticReplies, enabled: false } } : configuration, storage, {
       resolveTarget,
+      resolveThreadTarget,
       resolveDefaultWorkspaceId: async () => (await workspaceFor(resolveToken(tokenConfig), { signal: event.signal }))?.teamId,
       classify: async (candidates, message) => {
         const signal = event.signal ?? new AbortController().signal;
@@ -134,7 +151,9 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
     });
     api.logger.info(`slack-workspace: route reason=${result.reason}`);
     if (event.interaction && !result.target && result.reason === "inactive-origin") return { drop: { reason: "The originating session is no longer active." } };
-    return result.target ? { ...result.target, expectedSessionId: result.target.sessionId, reason: result.reason } : undefined;
+    if (!result.target) return undefined;
+    const { agentId, sessionKey, sessionId } = result.target;
+    return { agentId, sessionKey, ...(sessionId === undefined ? {} : { expectedSessionId: sessionId }), reason: result.reason };
   });
 
   api.on("session_end", async (event) => {

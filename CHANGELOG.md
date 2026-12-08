@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give each Slack thread in a routed direct message its own session. A top-level DM now starts a new session keyed `<target sessionKey>:thread:<ts>` instead of joining the configured session, so a second conversation can no longer be absorbed into the first one's in-flight run and answered in its thread. This is the new default; set `routing.directMessages.sessionScope: "shared"` for the previous behavior. Pair it with `channels.slack.replyToMode: "all"` so replies are posted in the thread. See [Threads and sessions](README.md#threads-and-sessions).
+
 - Rebase the OpenClaw routing companion patch onto OpenClaw 2026.12.3 (`c690870c`). The companion patch applies after the Railway template's capture patch; the plugin itself is unchanged. See the [routing guide](docs/routing.md).
 - Restore the Slack channel discriminator on native interaction routing events and cover it with a host source regression test.
 

@@ -21,6 +21,7 @@ const routingSchema = Type.Object(
     directMessages: Type.Optional(
       Type.Object(
         {
+          sessionScope: Type.Optional(Type.Union([Type.Literal("thread"), Type.Literal("shared")])),
           defaultTarget: Type.Optional(routingTargetSchema),
           rules: Type.Optional(Type.Array(routingRuleSchema, { maxItems: 100 })),
         },

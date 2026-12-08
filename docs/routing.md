@@ -18,6 +18,14 @@ Prepared callback data starts with the registered `slack-workspace` namespace, m
 
 Configured targets pin the first resolved concrete session generation in persistent state. Archive, reset, replacement, or deletion makes that pin inactive. Removing a target from configuration removes its pin when fixed-target resolution next initializes. Session identity is checked again after inference, and the host guards admission against concurrent archive/reset.
 
+## Thread-scoped direct messages
+
+`directMessages.sessionScope` defaults to `"thread"`. A direct message that matches a rule or the default target is routed to `<configured sessionKey>:thread:<root ts>`, where the root is the message's Slack thread or, for a top-level message, the message itself. The form matches the host's own thread session keys. The thread's first message is routed without `expectedSessionId`, so the host creates the session; later messages carry the session's current concrete ID. Thread sessions are never pinned and don't require the configured base session to be live. An archived thread session falls back to the configured target. Bare (non-`agent:`) keys and messages without a Slack timestamp keep the shared target. Reply and thread origins still win first, so a reply under an agent-authored root reaches the session that posted it. Semantic inference is skipped for direct messages in thread scope.
+
+This replaced routing every direct message to the configured session. On 2026-12-07 that session was mid-run for a threaded request when an unrelated top-level DM arrived; the message was admitted to the same session, steered into the active run, and answered in the first request's thread. With one session per thread the two requests no longer share a run or a reply target.
+
+Reply placement is the host's: `channels.slack.replyToMode: "all"` threads replies under each top-level DM and @mention, and seeds a thread session for top-level channel mentions natively. As of 2026-12-08 the thread-scope behavior is covered by unit and integration tests only; it has not been verified against live Slack.
+
 ## Ownership and storage
 
 Successful tool sends are observed at the Slack mutation boundary before optional enrichment. Native Slack sends publish trusted concrete provenance through `message_sent`. Model-supplied parameters cannot establish ownership. Edits preserve the first origin and absolute expiry; deletes remove message associations. Bookkeeping failure after a committed Slack mutation produces a tool warning without repeating the mutation.

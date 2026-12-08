@@ -16,7 +16,7 @@ describe("resolveRoutingConfiguration", () => {
     expect(resolveRoutingConfiguration({ enabled: true })).toEqual({
       enabled: true,
       accountId: "default",
-      directMessages: { rules: [] },
+      directMessages: { sessionScope: "thread", rules: [] },
       semanticReplies: { enabled: true, windowSeconds: 900, maximumCandidates: 5 },
       retention: { messageDays: 30, maximumMessages: 10_000, interactionHours: 24, maximumInteractions: 2_000 },
     });
@@ -29,6 +29,12 @@ describe("resolveRoutingConfiguration", () => {
     expect(() => resolveRoutingConfiguration({ enabled: true, directMessages: { rules: [rule, rule] } })).toThrow(/Duplicate/);
     expect(() => resolveRoutingConfiguration({ enabled: true, directMessages: { defaultTarget: { agentId: "a", sessionKey: "agent:b:main" } } })).toThrow(/does not belong/);
     expect(() => resolveRoutingConfiguration({ enabled: true, semanticReplies: { maximumCandidates: 64 } })).toThrow(/between/);
+  });
+
+  it("scopes direct-message sessions to threads unless told to share one", () => {
+    expect(resolveRoutingConfiguration({ enabled: true, directMessages: { defaultTarget: target } })?.directMessages.sessionScope).toBe("thread");
+    expect(resolveRoutingConfiguration({ enabled: true, directMessages: { sessionScope: "shared" } })?.directMessages.sessionScope).toBe("shared");
+    expect(() => resolveRoutingConfiguration({ enabled: true, directMessages: { sessionScope: "channel" } })).toThrow(/sessionScope/);
   });
 
   it("permits disjoint channel-specific rules and preserves targets", () => {

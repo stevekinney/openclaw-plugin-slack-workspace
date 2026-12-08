@@ -117,6 +117,18 @@
           "directMessages": {
             "type": "object",
             "properties": {
+              "sessionScope": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "const": "thread"
+                  },
+                  {
+                    "type": "string",
+                    "const": "shared"
+                  }
+                ]
+              },
               "defaultTarget": {
                 "type": "object",
                 "required": [

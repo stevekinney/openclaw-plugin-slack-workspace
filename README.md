@@ -197,7 +197,7 @@ Configure the plugin under `plugins.entries.slack-workspace.config` in your Open
 | `autoJoinDeny` | array of channel IDs | Channels the bot never auto-joins. |
 | `routing` | object | Opt-in reply routing and interaction ownership. `enabled` defaults to `false`; `accountId` defaults to `"default"`. |
 
-When routing is enabled, `semanticReplies.enabled` defaults to `true`, with a `windowSeconds` of `900` and `maximumCandidates` of `5`. Retention defaults to `messageDays: 30`, `maximumMessages: 10000`, `interactionHours: 24`, and `maximumInteractions: 2000`. `directMessages.defaultTarget` is optional; rules match `accountId`, `workspaceId`, and `userId`, with an optional `channelId`. A channel-specific rule wins over a user rule, followed by the default target. All targets are pinned to their concrete `sessionId`; if that session is archived, reset, replaced, or deleted, the target becomes inactive instead of following a reused session key.
+When routing is enabled, `semanticReplies.enabled` defaults to `true`, with a `windowSeconds` of `900` and `maximumCandidates` of `5`. Retention defaults to `messageDays: 30`, `maximumMessages: 10000`, `interactionHours: 24`, and `maximumInteractions: 2000`. `directMessages.defaultTarget` is optional; rules match `accountId`, `workspaceId`, and `userId`, with an optional `channelId`. A channel-specific rule wins over a user rule, followed by the default target. `directMessages.sessionScope` is `"thread"` (the default) or `"shared"`; see [Threads and sessions](#threads-and-sessions). All targets are pinned to their concrete `sessionId`; if that session is archived, reset, replaced, or deleted, the target becomes inactive instead of following a reused session key.
 
 Session liveness uses the SDK's asynchronous exact-session reader with latest-read consistency. It does not require privileged Gateway RPC access. Semantic routing uses the agent's Decision model first. To authorize the Utility fallback, configure `plugins.entries.slack-workspace.llm` with `allowAgentIdOverride: true`, `allowModelOverride: true`, and `allowedModels` plus `allowedCompletionModels` containing the configured Utility model's exact `provider/model` reference. Keep those allowlists aligned with the Utility setting.
 
@@ -334,6 +334,26 @@ Slack deprecates `assistant_view` in February 2027 (see [Migrating to agent mess
 To turn a recurring automation's N messages into one card that gets edited each run, have it look up its card with `slack_message_get` and post with `updateTs`. The steps and an example prompt are under "Scheduled-digest recipe" in [`skills/slack-block-kit/SKILL.md`](skills/slack-block-kit/SKILL.md).
 
 ## Routing and interactions
+
+### Threads and sessions
+
+A routed direct message doesn't land in the configured session itself. With `directMessages.sessionScope: "thread"`, the default, each Slack thread in the DM gets its own session, named after the configured key and the thread's root timestamp: a target of `agent:main:main` becomes `agent:main:main:thread:1796663339.646019`. A top-level DM is the root of a new thread, so it always starts a new session, and replies in that thread stay in it. That's one Slack thread per session, the same way the Control UI lists them, and a second DM can't join the first one's session while it's still working. Set `sessionScope: "shared"` to send every routed DM to the configured session, as versions before 0.3.0 did.
+
+The plugin only picks the session. Where the reply is posted is the Slack channel's `replyToMode`, which defaults to `"off"` (top-level replies). To have the agent answer every DM and every @mention in a thread, set it on the channel:
+
+```json5
+{
+  channels: {
+    slack: {
+      replyToMode: "all",
+    },
+  },
+}
+```
+
+With `"all"`, OpenClaw already gives a top-level @mention in a channel its own thread session and replies in that thread; this plugin adds the same for direct messages, where OpenClaw only does it for Slack's Agent View threads. Thread sessions need an `agent:`-qualified target key. A bare key such as `global` stays shared. A thread whose session has been archived falls back to the configured target.
+
+A reply in a thread that an agent started (a scheduled message, a heartbeat) still goes to the session that posted the root message. In thread scope, semantic follow-up inference doesn't apply to direct messages: an unthreaded DM is a new conversation.
 
 Routing is opt-in and runs after the Slack channel has authenticated the sender and isolated the account, workspace, and conversation. The resolver checks an exact reply origin first, then a known thread origin, then bounded semantic candidates, and finally direct-message rules/defaults. A stale explicit origin never gets semantic fallback; it can fall through to a configured direct-message target or ordinary routing. The default direct-message target applies only to `routing.accountId` and the workspace authenticated by the configured bot token. An unmatched account or workspace keeps ordinary host routing; explicit rules remain scoped to their named account, workspace, user, and optional channel. If workspace authentication fails, the default target is not used. Native approvals remain owned by the host approval path.
 
