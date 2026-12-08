@@ -27,6 +27,7 @@ Tools marked † take an optional `channelId`. Inside a Slack conversation, leav
 | `slack_blocks_send` † | Post raw Block Kit blocks | bot | `chat:write` |
 | `slack_blocks_update` † | Replace an existing message's blocks by `ts` | bot | `chat:write` |
 | `slack_interaction_prepare` † | Prepare a bounded modal or external-select interaction | bot | none |
+| `slack_ask` † | Ask a question with two to five answer buttons; the click returns to the asking session | bot | `chat:write` |
 | `slack_message_get` † | Find messages by the metadata stamped on them and return their `ts` | bot | `channels:history`, `metadata.message:read` |
 | `slack_message_delete` † | Delete a message this bot posted (approval-gated) | bot | `channels:history`, `chat:write` |
 | `slack_post_ephemeral` † | Send one user a message only they can see | bot | `chat:write` |
@@ -360,6 +361,8 @@ Routing is opt-in and runs after the Slack channel has authenticated the sender 
 Preparing an interaction requires an active Slack turn with a host-provided sender and conversation. Explicit `userId` and `channelId` must match that trusted context; supplied IDs cannot authorize preparation from cron jobs or other channels.
 
 Use `slack_interaction_prepare` when a model needs a button to open a modal or an external select to return bounded options. For a modal, pass a Slack view and attach the returned `actionId` to the button. For options, pass up to 100 `{ text: { type: "plain_text", text }, value }` entries and attach the returned `actionId` to the external select. The result is `{ actionId, reference, expiresAt }`. The native host handler opens the modal or answers options synchronously, validates the actor and conversation, and routes submissions to the originating live session. It never exposes trigger IDs, response URLs, or session IDs to the model. Expired controls receive an ephemeral explanation and never fall through to another session.
+
+Use `slack_ask` when the agent needs a decision before it continues: approve or reject, or pick one of a few options. It posts a card with the question and two to five buttons and returns `{ channelId, ts, reference, expiresAt }`. A click is delivered to the asking session as a Slack interaction event whose `value` is the chosen label, and OpenClaw replaces the buttons with the selection. Asked inside a Slack conversation, the card goes to that conversation (in the current thread, for a per-thread session) and only the person the agent is talking to can answer. Asked from a scheduled job or another channel, it needs a `channelId`, and anyone the Slack channel configuration authorizes there can answer. The answer has to arrive while the asking session is still the current one for its key and before the interaction retention expires; a later click gets an ephemeral explanation and starts nothing.
 
 Proactive scheduled routing uses an opaque footer marker in the message blocks because Slack refuses to post scheduled messages that contain metadata. The marker consumes one block, so routed scheduled messages allow at most 49 content blocks. Keep the marker intact when constructing scheduled messages.
 

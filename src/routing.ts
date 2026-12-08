@@ -221,12 +221,20 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
     prepareRequest: outbound.prepare,
     prepareInteraction: async (context, input, config) => {
       const origin = toolOrigin(context);
-      const channelId = context.messageChannel === "slack" ? context.nativeChannelId : undefined;
-      const userId = context.messageChannel === "slack" ? context.requesterSenderId : undefined;
-      if (!origin || !channelId || !userId) throw new Error("Preparing an interaction requires an originating session and a trusted Slack sender and conversation.");
+      const inSlackTurn = context.messageChannel === "slack";
+      // A question may also be asked outside a Slack turn (a scheduled job, another channel). It then
+      // names its own channel and has no trusted asker, so any sender the host authorizes may answer.
+      const outOfTurnQuestion = input.kind === "choice" && !inSlackTurn;
+      const channelId = inSlackTurn ? context.nativeChannelId : outOfTurnQuestion ? input.channelId : undefined;
+      const userId = inSlackTurn ? context.requesterSenderId : undefined;
+      if (!origin || !channelId || (!userId && !outOfTurnQuestion)) throw new Error("Preparing an interaction requires an originating session and a trusted Slack sender and conversation.");
+      if (outOfTurnQuestion && !/^[CDG][A-Z0-9]+$/.test(channelId)) throw new Error("channelId must be a Slack conversation ID when asking outside a Slack conversation.");
       const workspace = await workspaceFor(resolveToken(config));
       if (!workspace) throw new Error("Could not establish the Slack workspace for the interaction.");
-      return interactions.prepare(input, origin, { accountId: configuration.accountId, workspaceId: workspace.teamId, channelId }, userId);
+      const prepared = await interactions.prepare(input, origin, { accountId: configuration.accountId, workspaceId: workspace.teamId, channelId }, userId);
+      // A per-thread session carries its Slack thread in its key, so a question asked from one stays in that thread.
+      const threadTs = inSlackTurn && input.kind === "choice" ? /:thread:(\d{1,16}\.\d{1,9})$/.exec(origin.sessionKey)?.[1] : undefined;
+      return threadTs ? { ...prepared, threadTs } : prepared;
     },
   };
 }

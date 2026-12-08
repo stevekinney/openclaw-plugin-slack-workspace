@@ -141,6 +141,10 @@ Verified to render in messages: `header`, `section` (with `fields`), `rich_text`
 
 To let a user rate an answer, add a `context_actions` block with `feedback_buttons` under it. The JSON is under “Feedback buttons” in `references/block-kit.md`. Ordinary message controls route through the native handler using the card's recorded origin. Authored button values never establish session ownership.
 
+## Asking a question
+
+To get a decision from the user, call `slack_ask` with a `question` and two to five `options`. Don't hand-build a button row for this. The card is posted for you, the click comes back to this session as a Slack interaction event whose `value` is the chosen label, and the buttons are replaced with the selection. End your turn after asking; the answer starts a new one. From a scheduled job, pass the `channelId` to ask in.
+
 ## Prepared interactions
 
 `slack_interaction_prepare` prepares two bounded callback types:

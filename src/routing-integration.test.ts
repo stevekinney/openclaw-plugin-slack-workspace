@@ -182,6 +182,83 @@ describe("registered Slack routing", () => {
     });
   });
 
+  it("asks a question with buttons and routes the answer to the asking session", async () => {
+    const host = routingTestHost();
+    await withMockFetch(({ method }) => response(method), async (calls) => {
+      const result = await host.run("slack_ask", { question: "Ship <it>?", options: ["Approve", "Reject"], context: "Build passed" });
+      const asked = result.details as { reference: string; ts: string; channelId: string };
+      expect(asked).toMatchObject({ channelId: "DTEST", ts: "1000.000001", reference: expect.stringMatching(/^slack-workspace:choice:/) });
+      const posted = calls.find((call) => call.method === "chat.postMessage")!.body as { channel: string; thread_ts?: string; blocks: Array<{ type: string; text?: { text: string }; elements?: Array<Record<string, unknown>> }> };
+      expect(posted.channel).toBe("DTEST");
+      expect(posted.thread_ts).toBeUndefined();
+      expect(posted.blocks.map((block) => block.text?.text)).toEqual(["Build passed", "*Ship &lt;it&gt;?*", undefined]);
+      expect(posted.blocks[2]!.elements).toEqual([
+        { type: "button", text: { type: "plain_text", text: "Approve" }, action_id: `${asked.reference}:0`, value: "Approve", style: "primary" },
+        { type: "button", text: { type: "plain_text", text: "Reject" }, action_id: `${asked.reference}:1`, value: "Reject" },
+      ]);
+      expect(JSON.stringify(posted)).not.toContain("origin-id");
+
+      const reply = vi.fn(async () => undefined);
+      const click = (overrides: Record<string, unknown> = {}, actionId = `${asked.reference}:1`) => host.handlers.get("slack-workspace")!({
+        accountId: "default", workspaceId: "TTEST", conversationId: "DTEST", senderId: "UTEST", auth: { isAuthorizedSender: true },
+        interaction: { kind: "button", actionId, payload: "", value: "Reject" }, respond: { reply }, ...overrides,
+      });
+      // Someone else, another conversation, and a button the card never had are all refused.
+      expect(await click({ senderId: "UOTHER" })).toEqual({ handled: true, expired: true });
+      expect(await click({ conversationId: "DOTHER" })).toEqual({ handled: true, expired: true });
+      expect(await click({}, `${asked.reference}:4`)).toEqual({ handled: true, expired: true });
+      // The asker's click falls through to the host, which delivers it to the asking session.
+      expect(await click()).toEqual({ handled: false });
+      const route = host.hooks.get("resolve_inbound_route")!;
+      expect(await route({ ...incoming, interaction: { kind: "button", actionId: `${asked.reference}:1`, messageTs: asked.ts } }, {})).toMatchObject({ sessionKey: "agent:main:origin", expectedSessionId: "origin-id", reason: "interaction" });
+      expect(await route({ ...incoming, senderId: "UOTHER", interaction: { kind: "button", actionId: `${asked.reference}:1`, messageTs: asked.ts } }, {})).toMatchObject({ drop: expect.any(Object) });
+      // A second click while the first is being delivered does not start another turn.
+      expect(await click({}, `${asked.reference}:0`)).toEqual({ handled: true });
+      expect(reply).toHaveBeenLastCalledWith({ text: "That answer is already being delivered.", responseType: "ephemeral" });
+    });
+  });
+
+  it("keeps a question asked from a thread session in that thread", async () => {
+    const host = routingTestHost();
+    Object.assign(host.turn, { sessionKey: "agent:main:main:thread:1796663339.646019", sessionId: "thread-id" });
+    host.sessions.set("agent:main:main:thread:1796663339.646019", { key: "agent:main:main:thread:1796663339.646019", agentId: "main", sessionId: "thread-id" });
+    await withMockFetch(({ method }) => response(method), async (calls) => {
+      await host.run("slack_ask", { question: "Which one?", options: ["A", "B"] });
+      expect(calls.find((call) => call.method === "chat.postMessage")!.body).toMatchObject({ thread_ts: "1796663339.646019" });
+      await host.run("slack_ask", { question: "Which one?", options: ["A", "B"], threadTs: "1000.000009" });
+      expect(calls.filter((call) => call.method === "chat.postMessage")[1]!.body).toMatchObject({ thread_ts: "1000.000009" });
+    });
+  });
+
+  it("lets a scheduled job ask in a named channel, answerable by any authorized sender", async () => {
+    const host = routingTestHost();
+    Object.assign(host.turn, { messageChannel: undefined, nativeChannelId: undefined, requesterSenderId: undefined });
+    host.register(); // tools read the active conversation when the host builds them for a turn
+    await withMockFetch(({ method }) => method === "chat.postMessage" ? { ok: true, channel: "CNEWS", ts: "1000.000002" } : response(method), async (calls) => {
+      await expect(host.run("slack_ask", { question: "Publish?", options: ["Yes", "No"] })).rejects.toThrow(/channelId is required/);
+      await expect(host.run("slack_ask", { channelId: "#news", question: "Publish?", options: ["Yes", "No"] })).rejects.toThrow(/Slack conversation ID/);
+      const result = await host.run("slack_ask", { channelId: "CNEWS", question: "Publish?", options: ["Yes", "No"] });
+      const asked = result.details as { reference: string };
+      expect(calls.find((call) => call.method === "chat.postMessage")!.body).toMatchObject({ channel: "CNEWS" });
+      const context = { accountId: "default", workspaceId: "TTEST", conversationId: "CNEWS", senderId: "UANYONE", auth: { isAuthorizedSender: true }, interaction: { kind: "button", actionId: `${asked.reference}:0`, payload: "" }, respond: { reply: vi.fn(async () => undefined) } };
+      expect(await host.handlers.get("slack-workspace")!({ ...context, auth: { isAuthorizedSender: false } })).toEqual({ handled: true, expired: true });
+      expect(await host.handlers.get("slack-workspace")!(context)).toEqual({ handled: false });
+      expect(await host.hooks.get("resolve_inbound_route")!({ ...incoming, conversationId: "CNEWS", senderId: "UANYONE", isDirect: false, interaction: { kind: "button", actionId: `${asked.reference}:0` } }, {})).toMatchObject({ expectedSessionId: "origin-id" });
+    });
+  });
+
+  it.each([
+    { options: ["Only"] },
+    { options: ["A", "A"] },
+    { options: ["A", "B", "C", "D", "E", "F"] },
+  ])("rejects malformed question options: %j", async ({ options }) => {
+    const host = routingTestHost();
+    await withMockFetch(({ method }) => response(method), async (calls) => {
+      await expect(host.run("slack_ask", { question: "Pick", options })).rejects.toThrow();
+      expect(calls.some((call) => call.method === "chat.postMessage")).toBe(false);
+    });
+  });
+
   it("accepts explicit interaction identity only when it matches the trusted turn", async () => {
     const host = routingTestHost();
     await withMockFetch(({ method }) => response(method), async () => {

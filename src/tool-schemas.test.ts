@@ -37,8 +37,8 @@ const READ_ONLY = [
 ];
 
 describe("outputSchema", () => {
-  it("is declared by all 70 tools", () => {
-    expect(tools).toHaveLength(70);
+  it("is declared by all 71 tools", () => {
+    expect(tools).toHaveLength(71);
     for (const tool of tools) expect(tool.outputSchema, tool.name).toBeDefined();
   });
 });

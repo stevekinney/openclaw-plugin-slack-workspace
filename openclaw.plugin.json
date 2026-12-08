@@ -380,7 +380,8 @@
       "slack_remote_file_share",
       "slack_remote_file_info",
       "slack_remote_file_list",
-      "slack_interaction_prepare"
+      "slack_interaction_prepare",
+      "slack_ask"
     ]
   },
   "toolMetadata": {
@@ -868,6 +869,13 @@
       ]
     },
     "slack_interaction_prepare": {
+      "sideEffecting": true,
+      "replaySafe": false,
+      "profiles": [
+        "messaging"
+      ]
+    },
+    "slack_ask": {
       "sideEffecting": true,
       "replaySafe": false,
       "profiles": [
