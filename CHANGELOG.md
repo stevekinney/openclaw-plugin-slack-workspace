@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Record the origin of native direct-message replies and of a new session's first reply. The host addresses a DM reply as `user:U…` and omits the session ID of a session it has just created, so neither was recorded and a thread reply under such a message could not find the session that posted it. The plugin now learns each user's DM conversation from inbound messages and reads the current session ID from the host-supplied session key.
 - Give each Slack thread in a routed direct message its own session. A top-level DM now starts a new session keyed `<target sessionKey>:thread:<ts>` instead of joining the configured session, so a second conversation can no longer be absorbed into the first one's in-flight run and answered in its thread. This is the new default; set `routing.directMessages.sessionScope: "shared"` for the previous behavior. Pair it with `channels.slack.replyToMode: "all"` so replies are posted in the thread. See [Threads and sessions](README.md#threads-and-sessions).
 
 - Rebase the OpenClaw routing companion patch onto OpenClaw 2026.12.3 (`c690870c`). The companion patch applies after the Railway template's capture patch; the plugin itself is unchanged. See the [routing guide](docs/routing.md).

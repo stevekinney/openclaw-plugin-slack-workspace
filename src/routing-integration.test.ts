@@ -164,6 +164,24 @@ describe("registered Slack routing", () => {
     expect(await host.hooks.get("resolve_inbound_route")!({ ...incoming, replyToId: "1002.000001" }, {})).toBeUndefined();
   });
 
+  it("records a native direct-message reply addressed by user, and a new session's first reply", async () => {
+    const host = routingTestHost({ enabled: true, directMessages: { defaultTarget: { agentId: "main", sessionKey: "agent:main:default" } } });
+    const route = host.hooks.get("resolve_inbound_route")!;
+    const sent = host.hooks.get("message_sent")!;
+    await withMockFetch(({ method }) => response(method), async () => {
+      // Before any inbound message the user's conversation is unknown, so nothing is recorded.
+      await sent({ success: true, content: "Too early", messageId: "1003.000001", sessionId: "origin-id", workspaceId: "TTEST" }, { channelId: "slack", accountId: "default", conversationId: "user:UTEST", sessionKey: "agent:main:origin" });
+      await route(incoming, {});
+      expect(await route({ ...incoming, messageId: "2000.000002", threadId: "1003.000001" }, {})).toMatchObject({ reason: "direct-message-thread" });
+      // The host addresses the reply as "user:U…" and omits the ID of a session it has just created.
+      await sent({ success: true, content: "Morning brief", messageId: "1004.000001", workspaceId: "TTEST" }, { channelId: "slack", accountId: "default", conversationId: "user:UTEST", sessionKey: "agent:main:origin" });
+      expect(await route({ ...incoming, messageId: "2000.000003", threadId: "1004.000001" }, {})).toMatchObject({ sessionKey: "agent:main:origin", expectedSessionId: "origin-id", reason: "thread" });
+      // Another account's reply to the same user is not attributed to this conversation.
+      await sent({ success: true, content: "Elsewhere", messageId: "1005.000001", workspaceId: "TTEST" }, { channelId: "slack", accountId: "other", conversationId: "user:UTEST", sessionKey: "agent:main:origin" });
+      expect(await route({ ...incoming, messageId: "2000.000004", threadId: "1005.000001" }, {})).toMatchObject({ reason: "direct-message-thread" });
+    });
+  });
+
   it("accepts explicit interaction identity only when it matches the trusted turn", async () => {
     const host = routingTestHost();
     await withMockFetch(({ method }) => response(method), async () => {

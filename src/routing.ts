@@ -101,11 +101,40 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
     return { ...target, sessionId: session.sessionId };
   }
 
+  // The host addresses a native direct-message reply by user ("user:U…"), while
+  // origins are keyed by the Slack conversation ("D…"). Inbound direct messages
+  // carry both, so they teach the mapping that native sends are recorded under.
+  const directChannels = api.runtime.state.openKeyedStore<string>({ namespace: "slack-routing-direct-channels", maxEntries: 1000, overflowPolicy: "evict-oldest" });
+  const directKey = (accountId: string, workspaceId: string, userId: string) => createHash("sha256").update(JSON.stringify([accountId, workspaceId, userId.toUpperCase()])).digest("hex");
+
+  async function nativeChannelId(destination: string | undefined, accountId: string, workspaceId: string): Promise<string | undefined> {
+    const target = destination?.replace(/^slack:/, "");
+    if (!target) return undefined;
+    if (target.startsWith("user:")) return directChannels.lookup(directKey(accountId, workspaceId, target.slice("user:".length)));
+    const channelId = target.replace(/^channel:/, "");
+    return /^[CDG]/.test(channelId) ? channelId : undefined;
+  }
+
+  /** The first reply of a new session is sent before the host knows its concrete ID; the key is still host-supplied. */
+  async function currentSessionId(agentId: string, sessionKey: string): Promise<string | undefined> {
+    const session = await getSessionEntryAsync({
+      agentId, sessionKey,
+      storePath: resolveStorePath(api.config.session?.store, { agentId }),
+      readConsistency: "latest",
+      hydrateSkillPromptRefs: false,
+    });
+    return session && typeof session.sessionId === "string" && (session.archivedAt === undefined || session.archivedAt === null) ? session.sessionId : undefined;
+  }
+
   const interactions = createInteractionManager(api, configuration, resolveTarget);
   api.registerInteractiveHandler({ channel: "slack", namespace: "slack-workspace", handler: interactions.handle });
   api.on("resolve_inbound_route", async (event: InboundRouteEvent) => {
     if (event.channel !== "slack") return undefined;
     const address: SlackAddress = { accountId: event.accountId, workspaceId: event.workspaceId, channelId: event.conversationId };
+    if (event.isDirect && !event.interaction && event.conversationId.startsWith("D") && /^[UW][A-Z0-9]+$/i.test(event.senderId)) {
+      const key = directKey(event.accountId, event.workspaceId, event.senderId);
+      if (await directChannels.lookup(key) !== event.conversationId) await directChannels.register(key, event.conversationId);
+    }
     const interactionReference = [event.interaction?.actionId, event.interaction?.callbackId, event.interaction?.reference]
       .find((reference) => reference?.startsWith("slack-workspace:"));
     if (interactionReference) {
@@ -166,18 +195,22 @@ export function registerRouting(api: OpenClawPluginApi): ToolIntegrations | unde
     const nativeContext = context as typeof context & { sessionId?: string; workspaceId?: string; threadId?: string };
     const sessionKey = facts.sessionKey ?? context.sessionKey;
     const agentId = facts.agentId ?? (sessionKey?.startsWith("agent:") ? sessionKey.split(":")[1] : undefined);
-    const sessionId = facts.sessionId ?? nativeContext.sessionId;
     const workspaceId = facts.workspaceId ?? nativeContext.workspaceId;
-    const destination = facts.conversationId ?? context.conversationId;
-    const channelId = destination?.replace(/^slack:/, "").replace(/^channel:/, "");
-    if (!sessionKey || !sessionId || !workspaceId || !channelId || !/^[CDG]/.test(channelId) || !agentId || !facts.messageId) {
+    const accountId = context.accountId ?? "default";
+    if (!sessionKey || !workspaceId || !agentId || !facts.messageId) {
+      api.logger.debug?.("slack-workspace: native send has no complete trusted origin");
+      return;
+    }
+    const channelId = await nativeChannelId(facts.conversationId ?? context.conversationId, accountId, workspaceId);
+    const sessionId = facts.sessionId ?? nativeContext.sessionId ?? await currentSessionId(agentId, sessionKey);
+    if (!channelId || !sessionId) {
       api.logger.debug?.("slack-workspace: native send has no complete trusted origin");
       return;
     }
     const createdAt = Date.now();
     await storage.recordMessage({
       agentId, sessionKey, sessionId,
-      accountId: context.accountId ?? "default", workspaceId, channelId,
+      accountId, workspaceId, channelId,
       messageTs: facts.messageId, threadTs: facts.threadId ?? nativeContext.threadId, excerpt: facts.content,
       createdAt, expiresAt: createdAt + configuration.retention.messageDays * 86_400_000,
     });
